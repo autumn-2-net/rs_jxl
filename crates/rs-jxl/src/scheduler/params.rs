@@ -86,7 +86,7 @@ pub struct CandidateParams {
     /// weighted-predictor parameter search. Part of candidate/cache identity.
     pub tree_mode: TreeMode,
     pub learning_fraction: f32,
-    /// None selects the native effort default (prev1 at e9/e10, prev0 otherwise).
+    /// None selects prev1 at e9, prev2 at e10, and prev0 otherwise.
     /// Some(0) explicitly disables cross-channel properties.
     pub max_properties: Option<u8>,
     /// Opt-in restriction of the standard previous-channel property set at
@@ -300,9 +300,12 @@ impl CandidateParams {
     }
 
     pub(crate) fn previous_channel_budget(&self, native_defaults: bool) -> usize {
-        usize::from(self.max_properties.unwrap_or(u8::from(
-            native_defaults && matches!(self.modular_speed_tier(), 0 | 1),
-        )))
+        let automatic = match (native_defaults, self.modular_speed_tier()) {
+            (true, 0) => 2,
+            (true, 1) => 1,
+            _ => 0,
+        };
+        usize::from(self.max_properties.unwrap_or(automatic))
     }
 }
 
@@ -438,8 +441,11 @@ mod tectonic_tests {
         assert_eq!(policy.node_threshold, 61);
         assert_eq!(policy.fraction, 0.5f32 * 0.3f32);
         let glacier_policy = glacier.training_policy(3, 22);
-        assert_eq!(glacier_policy.previous_channels, 1);
-        assert_eq!(&glacier_policy.properties[16..], &[16, 17, 18, 19]);
+        assert_eq!(glacier_policy.previous_channels, 2);
+        assert_eq!(
+            &glacier_policy.properties[16..],
+            &[16, 17, 18, 19, 20, 21, 22, 23]
+        );
         assert_eq!(glacier_policy.max_property_values, 256);
         assert_eq!(glacier_policy.node_threshold, 75);
         assert_eq!(glacier_policy.fraction, 0.5f32 * 1.3f32);

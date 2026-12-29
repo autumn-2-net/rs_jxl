@@ -89,6 +89,41 @@ fn check<T: PropertyValue>(
 }
 
 #[test]
+fn contiguous14_fused_cache_checks_extra_bits_per_pair() {
+    let mut samples = fixture(9040, 14, false);
+    let indices: Vec<_> = (17..9017).collect();
+    for column in &mut samples.residuals {
+        for r in column {
+            r.nbits = (r.token >> 3).saturating_sub(1);
+        }
+    }
+    // The first pair is canonical. Later pairs can still require explicit
+    // bit counts, even when the dense derivation fits the local record count.
+    samples.residuals[3][123].nbits += 1;
+    samples.residuals[12][9016].nbits += 1;
+    let parents = parent_histograms(&samples, &indices);
+    let plan = PredictorPlan::new(&samples, &indices, &TrainOptions::variable(), &parents, 0);
+    assert!(plan.contiguous.is_some());
+    let PropertyColumn::Packed(values) = &samples.properties[0] else {
+        unreachable!()
+    };
+    for stride in [None, Some(264)] {
+        let expected = reference_collect(&samples, &indices, &parents, values, &plan, stride);
+        let actual = PropertyHistogram::collect_marginals_and_predictors(
+            &samples, &indices, &parents, 0, values, &plan, stride,
+        )
+        .unwrap();
+        assert_eq!(actual.used, expected.used);
+        assert_eq!(actual.weights, expected.weights);
+        assert_eq!(actual.predictors.len(), 14);
+        for (a, b) in actual.predictors.iter().zip(&expected.predictors) {
+            assert_eq!(a.counts, b.counts);
+            assert_eq!(a.extra, b.extra);
+        }
+    }
+}
+
+#[test]
 fn identity14_collection_matches_scalar_with_weighted_strides_and_repeated_indices() {
     let plan = PredictorPlan::identity(14);
     for wide in [false, true] {

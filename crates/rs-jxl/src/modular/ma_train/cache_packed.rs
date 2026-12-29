@@ -37,7 +37,7 @@ pub(super) fn collect_pair<T: PropertyValue>(
     debug_assert!(first.extra.iter().chain(&second.extra).all(|&v| v == 0));
     let (a, b) = (&samples.residuals[0][..], &samples.residuals[1][..]);
     let derive_extra = contiguous
-        .is_some_and(|pair| pair.derive_extra(first.counts.len() + second.counts.len(), a, b));
+        .is_some_and(|pair| pair.derive_extra(0, first.counts.len() + second.counts.len(), a, b));
     if let Some(pair) = contiguous {
         let range = pair.range.clone();
         debug_assert!(indices.iter().copied().eq(range.clone()));

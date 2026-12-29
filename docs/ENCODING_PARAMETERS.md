@@ -38,7 +38,7 @@ CLI 有一个重要区别：`rs-jxl encode input.jpg ...` 是像素路径；JPEG
 | `source_search` | **False**，用于单图或 JPEG 转码 | 额外的候选调度搜索；不等于多帧 `strategy="auto"` |
 | `encoder_options` | **None** | 像素工具的字典，键名用下节的 Rust 名称；不是任意透传通道 |
 | `source_ma_defaults` | **True**，像素编码 | e9 和 e10 常规学习树默认启用 Symmetric、Half 描述成本与单次 Distribution Offset。e10 共享树还支持并行采样与子树训练。False 关闭这些自动设置，保留显式 Rust 设置。允许与像素 source_search 同用。JPEG 字节转码不接受此参数 |
-| `source_tool_defaults` | **True**，像素编码 | e7–e10 默认启用调色板排序筛选（ScreenedRuns）与平坦哈希表查找，e9 和 e10 还启用 Sparse LZ77 和跨通道 MA prev1。e10 会按图像尺寸和位深选择分区。False 关闭这些自动选择，保留 MA 默认组合、Patch 并行采样及 Rust 显式设置。支持单图、多帧、图层和单图 source search。JPEG 字节转码及非编码操作不接受此参数，null 或非布尔值报错 |
+| `source_tool_defaults` | **True**，像素编码 | e7–e10 默认启用调色板排序筛选（ScreenedRuns）与平坦哈希表查找，e9 和 e10 还启用 Sparse LZ77。跨通道 MA 在 e9 最多参考前 1 个变换通道，在 e10 最多参考前 2 个。e10 会按图像尺寸和位深选择分区。False 关闭这些自动选择，保留 MA 默认组合、Patch 并行采样及 Rust 显式设置。支持单图、多帧、图层和单图 source search。JPEG 字节转码及非编码操作不接受此参数，null 或非布尔值报错 |
 | `source_patch_parallel_gather` | **True**，像素编码 | 实际检出 Source Add Patch 且 threads > 1 时，对参考图和残差图启用 Channels 稀疏并行采样；无 Patch 回退和单线程不变。False 关闭自动启用，Rust 显式 gather 设置仍有效；JPEG 字节转码不接受此参数 |
 | `return_info` | **False** | True 返回 `(output_result, metadata)`；不同入口的报告结构不同 |
 | `strip_metadata` | **False**，像素路径 | 允许丢弃不支持的输入附加元数据；支持的色彩元数据仍保留，不是无条件删去 ICC |
@@ -92,7 +92,8 @@ Python 把 effort 映射为 `CandidateParams.speed_tier = 10 - effort`，再投�
 编码器按元数据选择一次，保留 e10 的预测器搜索和分裂阈值。
 显式指定整帧缓冲、强制 Patch 或关闭 `source_tool_defaults` 可保留原有分派规则。
 并行建树可能改变叶子偏移的抽样结果，不同线程数生成的码流可能不同。
-分区对照和 200 张原图实测见 [E10 像素无损实验](PIXEL_E10_DEFAULTS_20261229.md)。
+分区对照见 [E10 分区实验](PIXEL_E10_DEFAULTS_20261229.md)，
+跨通道参考和 200 张原图实测见 [E10 跨通道实验](PIXEL_E10_PREV2_20261229.md)。
 
 低 effort 的固定树不承诺采用显式 `predictor` 指定的逐像素预测器。
 FJXL 也有自己的固定工具和内部 effort，不能用 Modular 参数表解释其全部行为。
@@ -454,8 +455,10 @@ Rust 对应 `base.modular.source_tool_defaults`。
 
 CLI 关闭示例：`rs-jxl encode in.png out.jxl --source-effort 9 --no-source-tool-defaults`。
 此开关也可使用默认等级或与 `--source-search` 同用。
-`--source-max-properties N` 省略时为自动（e9 和 e10 默认 prev1），
+`--source-max-properties N` 省略时为自动（e9 默认 prev1，e10 默认 prev2），
 `0` 明确关闭跨通道 MA，非零值按可用变换通道数裁剪。
+显式指定数量会使 e10 退出默认的大图自动分区选择。对照原本走分区的图像时，
+可以同时指定 `--source-buffering above2048` 来维持分区策略。
 关闭自动工具后，显式通道数量仍有效。Python/JSON 尚未单独暴露此数量。
 
 CLI `encode --source-effort 9` 对应 source 候选；加 `--source-search` 才是额外搜索。

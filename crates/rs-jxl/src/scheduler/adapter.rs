@@ -230,7 +230,7 @@ fn project_native_metadata(
     resources: NativeResourcePolicy,
 ) -> Result<NativeProjection> {
     // Resolve auto before deriving both the tree property list and sampling.
-    // Explicit zero must remain distinguishable from the e9/e10 prev1 default.
+    // Explicit zero must remain distinguishable from the e9/e10 defaults.
     let mut resolved_params = params.clone();
     // Large high-depth frames benefit from local statistics. Also bound the
     // size of E10's 14-predictor training domain on very large raster images

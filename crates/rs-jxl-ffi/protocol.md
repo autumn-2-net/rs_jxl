@@ -409,8 +409,9 @@ fails if unsupported by encoder. spot_color is four floats, cfa_channel integer.
   patches(bool),learning_fraction,ma_max_leaves,source_ma_defaults(bool, default true),
   source_tool_defaults(bool, default true),source_patch_parallel_gather(bool, default true).
   source_tool_defaults enables screened palette ordering and flat palette lookup
-  at pixel-lossless efforts 7–10. Efforts 9 and 10 also enable Sparse LZ77 and
-  prev1 previous-channel MA features. At effort 10, automatic buffering can
+  at pixel-lossless efforts 7–10. Efforts 9 and 10 also enable Sparse LZ77.
+  MA can use up to one previous channel at effort 9 and two at effort 10.
+  At effort 10, automatic buffering can
   use frame areas for large high-depth or very large ordinary images.
   False disables only these automatic tool additions, preserving source_ma_defaults,
   source_patch_parallel_gather and explicit Rust tool overrides. Other efforts keep
@@ -421,7 +422,7 @@ fails if unsupported by encoder. spot_color is four floats, cfa_channel integer.
   boolean value. max_properties is not separately exposed by this JSON API.
   The CLI equivalent is encode --no-source-tool-defaults.
   --source-max-properties N supplies an explicit count (0 disables);
-  omission leaves automatic prev1 at e9/e10. Explicit counts survive the coarse opt-out.
+  omission selects prev1 at e9 and prev2 at e10. Explicit counts survive the coarse opt-out.
   source_patch_parallel_gather enables channel-parallel sparse MA gathering only
   after a real Source Add patch plan, with source sampling and threads > 1.
   Main and atlas frames retain explicit gather settings independently; no-patch

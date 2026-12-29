@@ -65,7 +65,7 @@ pub(crate) struct EncodeArgs {
     /// Disable automatic e9/e10 MA learning, offsets, scoring and shared E10 tree parallelism.
     #[arg(long, conflicts_with = "manual_tools")]
     pub(crate) no_source_ma_defaults: bool,
-    /// Disable e7–10 screened palettes, e9/e10 Sparse LZ77 and prev1, and e10 large-image routing.
+    /// Disable e7–10 screened palettes, e9/e10 Sparse LZ77 and cross-channel MA, and e10 large-image routing.
     #[arg(long, conflicts_with = "manual_tools")]
     pub(crate) no_source_tool_defaults: bool,
     /// Disable automatic parallel gather for Source Add patches; explicit gathers still apply.
@@ -115,7 +115,7 @@ pub(crate) struct EncodeArgs {
     #[arg(long, conflicts_with = "manual_tools")]
     pub(crate) source_precise_entropy: bool,
     /// Previous-channel MA properties (0..=16; 0 explicitly disables them).
-    /// Omission selects prev1 at e9/e10. Counts are clamped by channel count.
+    /// Omission selects prev1 at e9 and prev2 at e10. Counts are clamped by channel count.
     #[arg(long, value_name = "N", conflicts_with = "manual_tools",
           value_parser = clap::value_parser!(u8).range(0..=16))]
     pub(crate) source_max_properties: Option<u8>,

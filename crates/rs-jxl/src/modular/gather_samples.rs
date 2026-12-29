@@ -78,6 +78,30 @@ impl PreparedSamples {
         self.counts.len()
     }
 
+    /// Copy only the keys. Ordered merging writes (and can update) weights
+    /// before the corresponding run of keys is committed.
+    fn append_keys(&mut self, batch: &Self, rows: std::ops::Range<usize>) {
+        if rows.is_empty() {
+            return;
+        }
+        for (dst, src) in self.properties.iter_mut().zip(&batch.properties) {
+            match (dst, src) {
+                (GatherColumn::Packed(dst), GatherColumn::Packed(src)) => {
+                    dst.extend_from_slice(&src[rows.clone()]);
+                }
+                (GatherColumn::Static(dst), GatherColumn::Static(src)) => {
+                    dst.extend_from_slice(&src[rows.clone()]);
+                }
+                _ => unreachable!("matching gather schemas have the same column layout"),
+            }
+        }
+        for (dst, src) in self.residuals.iter_mut().zip(&batch.residuals) {
+            dst.extend_from_slice(&src[rows.clone()]);
+        }
+        #[cfg(test)]
+        self.static_ids.extend_from_slice(&batch.static_ids[rows]);
+    }
+
     fn validate_concat(&self) -> Result<usize> {
         let ids = &self.quantization.properties;
         if self.predictors.is_empty()
@@ -506,6 +530,54 @@ impl SourceSampleCollector {
         self.insert_hashed(properties, residuals, ids, weight, hash)
     }
 
+    #[inline]
+    fn merge_weight(
+        &mut self,
+        positions: [usize; 2],
+        hash: [u64; 2],
+        mut remaining: u16,
+        matches: impl Fn(&PreparedSamples, usize) -> bool,
+    ) -> u16 {
+        for position in positions {
+            let previous = self.table[position];
+            if previous == UNUSED {
+                continue;
+            }
+            let row = previous as usize;
+            if self.cached_hashes.get(row).is_some_and(|&old| old != hash)
+                || !matches(&self.prepared, row)
+            {
+                continue;
+            }
+            let count = &mut self.prepared.counts[row];
+            let take = remaining.min(u16::MAX - *count);
+            *count += take;
+            remaining -= take;
+            if *count == u16::MAX {
+                self.table[position] = UNUSED;
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        remaining
+    }
+
+    #[inline]
+    fn append_weight(&mut self, positions: [usize; 2], hash: [u64; 2], weight: u16) {
+        let row = self.prepared.len();
+        debug_assert!(row < self.reserved_rows && row < UNUSED as usize);
+        self.prepared.counts.push(weight);
+        if row < self.hash_limit {
+            debug_assert_eq!(self.cached_hashes.len(), row);
+            debug_assert!(self.cached_hashes.len() < self.cached_hashes.capacity());
+            self.cached_hashes.push(hash);
+        }
+        if weight != u16::MAX {
+            self.register(row, positions);
+        }
+    }
+
     fn insert_hashed(
         &mut self,
         properties: &[u32],
@@ -518,46 +590,20 @@ impl SourceSampleCollector {
         let _ = ids;
         let positions = self.positions(hash);
         while weight != 0 {
-            let mut remaining = weight.min(u32::from(u16::MAX)) as u16;
-            weight -= u32::from(remaining);
-            for position in positions {
-                let previous = self.table[position];
-                if previous == UNUSED {
-                    continue;
-                }
-                let row = previous as usize;
-                if self
-                    .cached_hashes
-                    .get(row)
-                    .is_some_and(|&cached| cached != hash)
-                {
-                    continue;
-                }
-                if !self
-                    .prepared
+            let part = weight.min(u32::from(u16::MAX)) as u16;
+            weight -= u32::from(part);
+            let remaining = self.merge_weight(positions, hash, part, |prepared, row| {
+                prepared
                     .residuals
                     .iter()
                     .zip(residuals)
                     .all(|(column, value)| column[row] == *value)
-                    || !self
-                        .prepared
+                    && prepared
                         .properties
                         .iter()
                         .zip(properties)
                         .all(|(column, &value)| column.value(row) == value)
-                {
-                    continue;
-                }
-                let take = remaining.min(u16::MAX - self.prepared.counts[row]);
-                self.prepared.counts[row] += take;
-                remaining -= take;
-                if self.prepared.counts[row] == u16::MAX {
-                    self.table[position] = UNUSED;
-                }
-                if remaining == 0 {
-                    break;
-                }
-            }
+            });
             if remaining == 0 {
                 continue;
             }
@@ -576,17 +622,9 @@ impl SourceSampleCollector {
             for (column, &value) in self.prepared.residuals.iter_mut().zip(residuals) {
                 column.push(value);
             }
-            self.prepared.counts.push(remaining);
-            if row < self.hash_limit {
-                debug_assert_eq!(self.cached_hashes.len(), row);
-                debug_assert!(self.cached_hashes.len() < self.cached_hashes.capacity());
-                self.cached_hashes.push(hash);
-            }
+            self.append_weight(positions, hash, remaining);
             #[cfg(test)]
             self.prepared.static_ids.push(ids);
-            if remaining != u16::MAX {
-                self.register(row, positions);
-            }
         }
         Ok(())
     }
@@ -656,10 +694,14 @@ impl SourceSampleCollector {
         Ok(())
     }
 
-    pub(super) fn append(&mut self, batches: Vec<Self>) -> Result<()> {
+    pub(super) fn append(&mut self, mut batches: Vec<Self>) -> Result<()> {
         let mut extra = 0usize;
         let mut total = self.prepared.total;
-        for batch in &batches {
+        for batch in &mut batches {
+            // No more local insertions. Release the wave's indices and lookup
+            // tables before reserving the master columns and rebuilding slots.
+            batch.table = Vec::new();
+            batch.property_luts = Vec::new();
             if self.prepared.predictors != batch.prepared.predictors
                 || self.prepared.quantization.properties != batch.prepared.quantization.properties
                 || self.prepared.quantization.thresholds != batch.prepared.quantization.thresholds
@@ -679,34 +721,41 @@ impl SourceSampleCollector {
         }
         self.prepare(extra)?;
         for batch in batches {
-            for row in 0..batch.prepared.len() {
-                let mut bins = [0; 64];
-                let mut tokens = [[0; 2]; 14];
-                for (bin, column) in bins.iter_mut().zip(&batch.prepared.properties) {
-                    *bin = column.value(row);
-                }
-                for (token, column) in tokens.iter_mut().zip(&batch.prepared.residuals) {
-                    *token = column[row];
-                }
-                #[cfg(test)]
-                let ids = batch.prepared.static_ids[row];
-                #[cfg(not(test))]
-                let ids = [0; 2];
-                let hash = batch.cached_hashes.get(row).copied().unwrap_or_else(|| {
-                    hashes(
-                        tokens[..batch.prepared.residuals.len()].iter().copied(),
-                        batch.property_order.iter().map(|&p| bins[p]),
-                    )
+            // Each source count fits u16, so at most one new row is needed.
+            // Commit slots and counts in order, copying keys by column until
+            // a fully merged row interrupts the contiguous source run.
+            let source = &batch.prepared;
+            let mut start = 0;
+            let mut base = self.prepared.len();
+            for (row, &count) in source.counts.iter().enumerate() {
+                let hash = batch.row_hash(row);
+                let positions = self.positions(hash);
+                let remaining = self.merge_weight(positions, hash, count, |master, index| {
+                    // Slots for the current run still point into the batch.
+                    let (keys, i) = if index < base {
+                        (master, index)
+                    } else {
+                        (source, start + (index - base))
+                    };
+                    keys.residuals
+                        .iter()
+                        .zip(&source.residuals)
+                        .all(|(a, b)| a[i] == b[row])
+                        && keys
+                            .properties
+                            .iter()
+                            .zip(&source.properties)
+                            .all(|(a, b)| a.value(i) == b.value(row))
                 });
-                self.insert_hashed(
-                    &bins[..batch.prepared.properties.len()],
-                    &tokens[..batch.prepared.residuals.len()],
-                    ids,
-                    u32::from(batch.prepared.counts[row]),
-                    hash,
-                )?;
+                if remaining == 0 {
+                    self.prepared.append_keys(source, start..row);
+                    start = row + 1;
+                    base = self.prepared.len();
+                } else {
+                    self.append_weight(positions, hash, remaining);
+                }
             }
-            // Drop each consumed batch and its table before the next one.
+            self.prepared.append_keys(source, start..source.len());
         }
         self.prepared.total = total;
         Ok(())
@@ -768,24 +817,9 @@ impl SourceSampleCollector {
         reserve(&mut output.counts, extra)?;
         #[cfg(test)]
         reserve(&mut output.static_ids, extra)?;
-        for mut batch in prepared_batches {
-            for (destination, source) in output.properties.iter_mut().zip(batch.properties) {
-                match (destination, source) {
-                    (GatherColumn::Packed(destination), GatherColumn::Packed(mut source)) => {
-                        destination.append(&mut source);
-                    }
-                    (GatherColumn::Static(destination), GatherColumn::Static(mut source)) => {
-                        destination.append(&mut source);
-                    }
-                    _ => unreachable!("concat property layout validated before allocation"),
-                }
-            }
-            for (destination, mut source) in output.residuals.iter_mut().zip(batch.residuals) {
-                destination.append(&mut source);
-            }
-            output.counts.append(&mut batch.counts);
-            #[cfg(test)]
-            output.static_ids.append(&mut batch.static_ids);
+        for batch in prepared_batches {
+            output.append_keys(&batch, 0..batch.len());
+            output.counts.extend_from_slice(&batch.counts);
         }
         output.total = total;
         debug_assert_eq!(output.len(), rows);
@@ -1009,7 +1043,17 @@ mod tests {
                 batches.push(hash_collector(0));
                 reference_batches.push(hash_collector(0));
                 actual.append(batches).unwrap();
-                expected.append(reference_batches).unwrap();
+                // Scalar replay includes collisions inside an uncommitted run
+                // and partial saturation across batch boundaries.
+                let extra = reference_batches.iter().map(|b| b.prepared.len()).sum();
+                expected.prepare(extra).unwrap();
+                for batch in reference_batches {
+                    for sample in batch.finish().into_samples().unwrap() {
+                        expected
+                            .push(&sample.properties, &sample.residuals, sample.weight)
+                            .unwrap();
+                    }
+                }
                 assert_same_collector(&actual, &expected);
                 actual.prepare(0).unwrap();
                 expected.prepare(0).unwrap();

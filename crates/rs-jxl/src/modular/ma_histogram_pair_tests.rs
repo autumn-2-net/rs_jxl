@@ -39,7 +39,9 @@ fn fresh_pair_matches_scalar_with_full_width_extra_counts() {
                 bounds,
                 [&mut a[1..bins * sa + 1], &mut b[1..bins * sb + 1]],
                 [&mut ea[1..bins + 1], &mut eb[1..bins + 1]],
-                ContiguousPair::new(indices).as_ref(),
+                ContiguousPair::new(indices)
+                    .as_ref()
+                    .map(|range| (range, 0)),
             );
             for (token, stride, counts, extra) in [
                 (tokens[0], sa, &mut expected_a, &mut expected_ea),

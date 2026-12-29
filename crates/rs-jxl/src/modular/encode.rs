@@ -61,8 +61,9 @@ pub struct ModularOptions {
     pub entropy: Coding,
     /// Source e9/e10 learned-tree defaults, including shared e10 training parallelism.
     pub source_ma_defaults: bool,
-    /// Automatic e7–10 screened palettes, e9/e10 Sparse/prev1 and e10 large-image
-    /// routing. Explicit source tool settings take precedence.
+    /// Automatic e7–10 screened palettes, e9/e10 Sparse LZ77, previous-channel
+    /// properties (e9 prev1, e10 prev2) and e10 large-image routing.
+    /// Explicit source tool settings take precedence.
     pub source_tool_defaults: bool,
     /// Source projection may supply e9/e10 post-training defaults when enabled.
     pub refinement: super::refinement::Options,

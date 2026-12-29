@@ -471,6 +471,15 @@ pub(super) fn find_best_split_collect(
                         if cached_property {
                             histogram.subtract_marginals_values(samples, removed, values)?;
                         } else if !options.histogram_shards {
+                            // A constant property cannot split. For Variable,
+                            // check it before allocating all predictor tables.
+                            if plan.active_count >= 4 {
+                                let first = values[indices[0]].index();
+                                if indices.iter().all(|&i| values[i].index() == first) {
+                                    stats.constant_properties.fetch_add(1, Ordering::Relaxed);
+                                    return Ok(([None; 6], true, Vec::new()));
+                                }
+                            }
                             ***histogram = PropertyHistogram::collect_marginals_and_predictors(
                                 samples,
                                 indices,

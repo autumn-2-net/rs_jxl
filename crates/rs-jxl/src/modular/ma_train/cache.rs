@@ -198,9 +198,8 @@ impl PropertyHistogram {
             .collect();
     }
 
-    /// One index sweep filling marginals and predictor histograms together.
-    /// Equivalent to `collect_values_with_stride`, minus the second walk over
-    /// `indices` that separate marginals collection used to cost.
+    /// Fill marginals alongside the first predictors. On contiguous Variable
+    /// nodes, limit the working set to two histogram columns per pass.
     pub(super) fn collect_marginals_and_predictors<T: PropertyValue>(
         samples: &Samples<impl SampleStorage>,
         indices: &[usize],
@@ -224,7 +223,8 @@ impl PropertyHistogram {
             let _fill_scope = histogram_detail_scope("ma.cache_fused_fill");
             let used = &mut histogram.used;
             let weights = &mut histogram.weights;
-            if two_preds {
+            let paired14 = plan.contiguous.is_some() && plan.cache_pair14_eligible(columns);
+            if two_preds || paired14 {
                 let (head, tail) = histogram.predictors.split_at_mut(active[1]);
                 let (first, second) = (&mut head[active[0]], &mut tail[0]);
                 let (a, b) = (
@@ -235,7 +235,7 @@ impl PropertyHistogram {
                     samples,
                     indices,
                     values,
-                    parents,
+                    &parents[..2],
                     used,
                     weights,
                     first,
@@ -253,6 +253,25 @@ impl PropertyHistogram {
                         let residual = b[i];
                         second.counts[bin * second.symbols + usize::from(residual.token)] += weight;
                         second.extra[bin] += u64::from(weight) * u64::from(residual.nbits);
+                    }
+                }
+                if paired14 {
+                    // The first pair already populated both marginals. Each
+                    // remaining pair owns fresh, independently trimmed rows.
+                    let (pairs, _) = histogram.predictors.as_chunks_mut::<2>();
+                    for (index, [a, b]) in pairs.iter_mut().enumerate().skip(1) {
+                        let p = 2 * index;
+                        super::collect_fresh_pair(
+                            samples,
+                            indices,
+                            values,
+                            [&samples.residuals[p], &samples.residuals[p + 1]],
+                            [a.symbols, b.symbols],
+                            [parents[p].extra_bits, parents[p + 1].extra_bits],
+                            [&mut a.counts, &mut b.counts],
+                            [&mut a.extra, &mut b.extra],
+                            plan.contiguous.as_ref().map(|range| (range, index)),
+                        );
                     }
                 }
             } else {

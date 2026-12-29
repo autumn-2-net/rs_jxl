@@ -19,31 +19,31 @@ pub(super) fn contiguous_range(indices: &[usize]) -> Option<std::ops::Range<usiz
     indices.iter().copied().eq(range.clone()).then_some(range)
 }
 
-/// A physically contiguous node with two predictors. Properties share the proof
-/// that the residuals have the normal HybridUint(4, 1, 2) bit counts. Defer it
-/// until a fresh, sufficiently dense histogram actually needs it.
+/// One verified local range shared across properties. Each adjacent predictor
+/// pair independently proves its HybridUint(4, 1, 2) bit counts on first use.
 pub(super) struct ContiguousPair {
     pub(super) range: std::ops::Range<usize>,
-    canonical: std::sync::OnceLock<bool>,
+    canonical: [std::sync::OnceLock<bool>; 7],
 }
 
 impl ContiguousPair {
     pub(super) fn new(indices: &[usize]) -> Option<Self> {
         Some(Self {
             range: contiguous_range(indices)?,
-            canonical: std::sync::OnceLock::new(),
+            canonical: [const { std::sync::OnceLock::new() }; 7],
         })
     }
 
     pub(super) fn derive_extra(
         &self,
+        pair_index: usize,
         cells: usize,
         a: &[ResidualToken],
         b: &[ResidualToken],
     ) -> bool {
         // Amortize the final dense walk over both count matrices.
         self.range.len() >= cells
-            && *self.canonical.get_or_init(|| {
+            && *self.canonical[pair_index].get_or_init(|| {
                 [a, b].iter().all(|column| {
                     column[self.range.clone()].iter().fold(0u8, |mismatch, r| {
                         mismatch | (r.nbits ^ (r.token >> 3).saturating_sub(1))
@@ -220,7 +220,7 @@ pub(super) fn collect_fresh_pair<T: PropertyValue>(
     extra_bounds: [u64; 2],
     counts: [&mut [u32]; 2],
     extra: [&mut [u64]; 2],
-    contiguous: Option<&ContiguousPair>,
+    contiguous: Option<(&ContiguousPair, usize)>,
 ) {
     let [counts_a, counts_b] = counts;
     let [extra_a, extra_b] = extra;
@@ -228,7 +228,7 @@ pub(super) fn collect_fresh_pair<T: PropertyValue>(
     let [stride_a, stride_b] = strides;
     debug_assert!(extra_a.iter().chain(extra_b.iter()).all(|&v| v == 0));
     if indices.len() >= 512 && extra_bounds.iter().all(|&n| n <= u64::from(u32::MAX)) {
-        if let Some(pair) = contiguous {
+        if let Some((pair, pair_index)) = contiguous {
             let range = pair.range.clone();
             debug_assert!(indices.iter().copied().eq(range.clone()));
             let rows = values[range.clone()]
@@ -236,7 +236,12 @@ pub(super) fn collect_fresh_pair<T: PropertyValue>(
                 .zip(&samples.counts[range.clone()])
                 .zip(&tokens_a[range.clone()])
                 .zip(&tokens_b[range]);
-            if pair.derive_extra(counts_a.len() + counts_b.len(), tokens_a, tokens_b) {
+            if pair.derive_extra(
+                pair_index,
+                counts_a.len() + counts_b.len(),
+                tokens_a,
+                tokens_b,
+            ) {
                 for (((&value, &weight), &a), &b) in rows {
                     let bin = value.index();
                     counts_a[bin * stride_a + usize::from(a.token)] += u32::from(weight);

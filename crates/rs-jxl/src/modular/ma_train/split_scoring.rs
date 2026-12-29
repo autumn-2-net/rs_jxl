@@ -95,7 +95,7 @@ impl PredictorPlan {
     ) -> Self {
         let predictors = parents.len();
         let mut plan = Self::identity(predictors);
-        if predictors == 2 {
+        if matches!(predictors, 2 | 14) {
             plan.contiguous = super::ma_histograms::ContiguousPair::new(indices);
         }
         plan.parent_predictor = parent_predictor;
@@ -501,7 +501,7 @@ pub(super) fn evaluate_property_values<T: PropertyValue>(
                                 [parent.extra_bits, parents[predictor + 1].extra_bits],
                                 [&mut scratch.increase, &mut scratch.paired_increase],
                                 [&mut scratch.extra, &mut scratch.paired_extra],
-                                plan.contiguous.as_ref(),
+                                plan.contiguous.as_ref().map(|range| (range, predictor / 2)),
                             );
                         }
                         drop(_pair_fill_scope);
