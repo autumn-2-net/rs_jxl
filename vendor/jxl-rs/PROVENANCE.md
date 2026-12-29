@@ -426,3 +426,15 @@ byte-sized indices for table reads. Larger errors and weights outside the
 four-bit header range use the original integer formula. The parent
 `decoder_weight_lookup` target exercises the lookup against its independent
 reciprocal calculation.
+
+## Precomputed HybridUint parameters (2026-12-29)
+
+`jxl/src/entropy_coding/hybrid_uint.rs` stores the retained token-bit count,
+extra-bit count bias and bit boundaries in the existing 16-byte configuration.
+The split token is divisible by the token bucket width, so its contribution
+can be folded into the bias before per-symbol reads. When the token stores
+the entire mantissa, the direct range includes the first exponent above the
+split. The original split is retained for symbol bounds. The generic reader keeps
+the original modulo-32 extra-bit count and combines the three bit fields at
+their final positions. The parent `decoder_hybrid_uint` differential tests
+cover symbol boundaries, reader positions, truncation and invalid headers.

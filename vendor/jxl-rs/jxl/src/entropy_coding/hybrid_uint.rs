@@ -9,24 +9,48 @@ use crate::util::CeilLog2;
 
 #[derive(Debug, Clone, Copy)]
 pub struct HybridUint {
-    split_token: u32,
-    split_exponent: u32,
-    msb_in_token: u32,
-    lsb_in_token: u32,
+    direct_limit: u32,
+    low_mask: u32,
+    high_bit: u32,
+    split_exponent: u8,
+    bits_in_token: u8,
+    lsb_in_token: u8,
+    nbits_bias: u8,
 }
 
 impl HybridUint {
+    pub(super) fn new(split_exponent: u32, msb_in_token: u32, lsb_in_token: u32) -> Self {
+        let split_token = 1u32 << split_exponent;
+        let bits_in_token = msb_in_token + lsb_in_token;
+        // split_token is a multiple of 2^bits_in_token, so its subtraction
+        // commutes with the right shift. read() uses only the low five bits.
+        let nbits_bias =
+            (split_exponent - bits_in_token).wrapping_sub(split_token >> bits_in_token);
+        Self {
+            // The first exponent is also literal when the token carries
+            // every mantissa bit. Keep the ordinary split for the full
+            // u32 case, whose extended exclusive bound cannot fit in u32.
+            direct_limit: split_token
+                << u32::from(split_exponent == bits_in_token && split_exponent < 31),
+            low_mask: (1 << lsb_in_token) - 1,
+            high_bit: 1 << bits_in_token,
+            split_exponent: split_exponent as u8,
+            bits_in_token: bits_in_token as u8,
+            lsb_in_token: lsb_in_token as u8,
+            nbits_bias: (nbits_bias & 31) as u8,
+        }
+    }
+
     pub(super) fn is_split_exponent_zero(&self) -> bool {
         self.split_exponent == 0
     }
 
     pub fn split_token(&self) -> u32 {
-        self.split_token
+        1 << self.split_exponent
     }
 
     pub fn decode(log_alpha_size: usize, br: &mut BitReader) -> Result<HybridUint, Error> {
         let split_exponent = br.read((log_alpha_size + 1).ceil_log2())? as u32;
-        let split_token = 1u32 << split_exponent;
         let msb_in_token;
         let lsb_in_token;
         if split_exponent != log_alpha_size as u32 {
@@ -48,22 +72,14 @@ impl HybridUint {
                 Some(lsb_in_token),
             ));
         }
-        Ok(HybridUint {
-            split_token,
-            split_exponent,
-            msb_in_token,
-            lsb_in_token,
-        })
+        Ok(Self::new(split_exponent, msb_in_token, lsb_in_token))
     }
 
     /// Returns true if this config matches the 420 pattern (common in e3 images):
     /// split_exponent=4, msb_in_token=2, lsb_in_token=0
     #[inline(always)]
     pub fn is_config_420(&self) -> bool {
-        self.split_exponent == 4
-            && self.split_token == 16
-            && self.msb_in_token == 2
-            && self.lsb_in_token == 0
+        self.split_exponent == 4 && self.bits_in_token == 2 && self.lsb_in_token == 0
     }
 
     /// Specialized fast path for 420 config:
@@ -85,48 +101,33 @@ impl HybridUint {
 
     #[inline(always)]
     pub fn read(&self, symbol: u32, br: &mut BitReader) -> u32 {
-        if symbol < self.split_token {
+        if symbol < self.direct_limit {
             return symbol;
         }
-        let bits_in_token = self.lsb_in_token + self.msb_in_token;
-        let nbits =
-            self.split_exponent - bits_in_token + ((symbol - self.split_token) >> bits_in_token);
-        // The bitstream is invalid if nbits >= 32. We do not report errors, and just pretend we
-        // decoded a number <32.
-        let nbits = nbits & 31;
-        let low = symbol & ((1 << self.lsb_in_token) - 1);
-        let symbol_nolow = symbol >> self.lsb_in_token;
+        // Keep the original modulo-32 behavior for invalid extra-bit counts.
+        let nbits = (symbol >> self.bits_in_token).wrapping_add(u32::from(self.nbits_bias)) & 31;
+        let low = symbol & self.low_mask;
+        // Leave the token MSBs above the low bits, so they only shift by
+        // nbits and the extra bits can be positioned independently.
+        let high_mask = (self.high_bit - 1) ^ self.low_mask;
+        let high = (symbol & high_mask) | self.high_bit;
         let bits = br.read_optimistic(nbits as usize) as u32;
-        let hi = (symbol_nolow & ((1 << self.msb_in_token) - 1)) | (1 << self.msb_in_token);
-        (((hi << nbits) | bits) << self.lsb_in_token) | low
+        (high << nbits) | (bits << self.lsb_in_token) | low
     }
 
     pub fn max_bits_for_symbol(&self, symbol: u32) -> usize {
-        if symbol < self.split_token {
+        if symbol < self.split_token() {
             if symbol == 0 {
                 return 0;
             }
             return (symbol.ilog2() + 1) as usize;
         }
-        let bits_in_token = self.lsb_in_token + self.msb_in_token;
-        let token_offset = (symbol - self.split_token) >> bits_in_token;
-        let nbits = self.split_exponent - bits_in_token + token_offset;
+        let token_offset = (symbol - self.split_token()) >> self.bits_in_token;
+        let nbits = u32::from(self.split_exponent - self.bits_in_token) + token_offset;
         if nbits >= 32 {
             return 32;
         }
-        (self.split_exponent + token_offset + 1) as usize
-    }
-}
-
-#[cfg(test)]
-impl HybridUint {
-    pub fn new(split_exponent: u32, msb_in_token: u32, lsb_in_token: u32) -> Self {
-        Self {
-            split_token: 1 << split_exponent,
-            split_exponent,
-            msb_in_token,
-            lsb_in_token,
-        }
+        (u32::from(self.split_exponent) + token_offset + 1) as usize
     }
 }
 

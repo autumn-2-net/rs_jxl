@@ -8,7 +8,7 @@ use std::ops::Range;
 use super::ans::{AnsCode, AnsToken, mapped_tokens_bits, write_mapped_tokens};
 #[cfg(test)]
 use super::config_search::choose_config_plan;
-use super::config_search::choose_config_plan_and_histograms;
+use super::config_search::{SearchMode, choose_config_plan_and_histograms};
 use super::options::{ClusterStrategy, EntropyOptions, PREFIX_LOG_ALPHA_SIZE, UintConfigStrategy};
 use super::{hybrid_uint::HybridUintConfig, prefix_code::PrefixCode};
 use crate::{Error, Result, bit_writer::BitWriter};
@@ -352,6 +352,17 @@ impl Model {
         coding: Coding,
         options: &EntropyOptions,
     ) -> Result<Self> {
+        Self::build_model(streams, contexts, lz77, coding, options, false)
+    }
+
+    pub(crate) fn build_model(
+        streams: &[Vec<Token>],
+        contexts: usize,
+        lz77: bool,
+        coding: Coding,
+        options: &EntropyOptions,
+        closed_group: bool,
+    ) -> Result<Self> {
         let _profile = crate::profile::scope("entropy.model_build");
         if crate::profile::enabled() {
             crate::profile::note(
@@ -375,14 +386,16 @@ impl Model {
         // Empty source contexts have zero population, not invented observations.
         // Final completely empty coding tables get the symbol-zero fallback.
         if coding == Coding::Auto {
-            let prefix = Self::build_candidate(streams, &counts, lz77, true, options)?;
-            let ans = match Self::build_candidate(streams, &counts, lz77, false, options) {
-                Ok(model) => model,
-                // A wide fixed prefix config/length reservation or a restricted
-                // ANS range may have no legal ANS representation.
-                Err(Error::InvalidInput(_)) => return Ok(prefix),
-                Err(error) => return Err(error),
-            };
+            let prefix =
+                Self::build_candidate(streams, &counts, lz77, true, options, closed_group)?;
+            let ans =
+                match Self::build_candidate(streams, &counts, lz77, false, options, closed_group) {
+                    Ok(model) => model,
+                    // A wide fixed prefix config/length reservation or a restricted
+                    // ANS range may have no legal ANS representation.
+                    Err(Error::InvalidInput(_)) => return Ok(prefix),
+                    Err(error) => return Err(error),
+                };
             return if prefix.encoded_bits(streams)? <= ans.encoded_bits(streams)? {
                 Ok(prefix)
             } else {
@@ -396,7 +409,7 @@ impl Model {
                     || source_all_singleton(&counts)?
                     || counts.iter().any(|h| h.len() > 256)
                     || matches!(options.uint_config, UintConfigStrategy::Fixed(c) if c.split_exponent() > 8)));
-        Self::build_candidate(streams, &counts, lz77, prefix, options)
+        Self::build_candidate(streams, &counts, lz77, prefix, options, closed_group)
     }
 
     fn build_candidate(
@@ -405,6 +418,7 @@ impl Model {
         lz77: bool,
         prefix: bool,
         options: &EntropyOptions,
+        closed_group: bool,
     ) -> Result<Self> {
         let _profile = crate::profile::scope("entropy.model_candidate");
         crate::profile::note("entropy.model_candidate", format_args!("prefix={prefix}"));
@@ -443,7 +457,25 @@ impl Model {
             )?;
             (clustered, map)
         };
-        Self::from_clustering(streams, clustered, map, lz77, prefix, options)
+        if closed_group {
+            debug_assert!(
+                !options.streaming_mode && options.uint_config == UintConfigStrategy::Best
+            );
+            let search = choose_config_plan_and_histograms(
+                streams,
+                &map,
+                clustered.len(),
+                lz77,
+                prefix,
+                options,
+                SearchMode::Group,
+            )?;
+            let mut model = Self::from_search(clustered, map, lz77, prefix, options, search)?;
+            model.shorten_uint_headers();
+            Ok(model)
+        } else {
+            Self::from_clustering(streams, clustered, map, lz77, prefix, options)
+        }
     }
 
     fn from_clustering(
@@ -467,7 +499,15 @@ impl Model {
                 counts: None,
             }
         } else {
-            choose_config_plan_and_histograms(streams, &map, num_histograms, lz77, prefix, options)?
+            choose_config_plan_and_histograms(
+                streams,
+                &map,
+                num_histograms,
+                lz77,
+                prefix,
+                options,
+                SearchMode::Source,
+            )?
         };
         Self::from_search(clustered, map, lz77, prefix, options, search)
     }
@@ -651,6 +691,50 @@ impl Model {
 
     pub fn histogram_count(&self) -> usize {
         self.configs.len()
+    }
+
+    /// For a closed model, spell identity mappings with split == log_alpha.
+    /// This elides both bit-count fields. A full mantissa in the token also
+    /// makes the first exponent above the split an identity range.
+    fn shorten_uint_headers(&mut self) {
+        debug_assert!(self.streaming.is_none());
+        let direct = HybridUintConfig::new(u32::from(self.log_alpha_size), 0, 0)
+            .expect("validated alphabet");
+        for (i, config) in self.configs.iter_mut().enumerate() {
+            if config.split_exponent() == 0 || *config == direct {
+                continue;
+            }
+            let full = config.split_exponent() == config.msb_in_token() + config.lsb_in_token();
+            let limit = (config.split_token() as usize) << usize::from(full);
+            let fits = match &self.tables {
+                Tables::Prefix(tables) => tables[i].alphabet_size() <= limit,
+                Tables::Ans(tables) => {
+                    let counts = tables[i].normalized_counts();
+                    // Match lengths have their own uint mapping.
+                    let end = if self.lz77 {
+                        counts.len().min(self.min_symbol as usize)
+                    } else {
+                        counts.len()
+                    };
+                    end <= limit || counts[limit..end].iter().all(|&n| n == 0)
+                }
+            };
+            if fits {
+                *config = direct;
+            } else {
+                // For k = msb + lsb, splits k and k+1 have the same token
+                // and payload for every value. The lower split saves a bit
+                // at each power-of-two boundary in the two header fields.
+                let split = config.split_exponent();
+                let msb = config.msb_in_token();
+                let lsb = config.lsb_in_token();
+                if split == msb + lsb + 1
+                    && (split.is_power_of_two() || (split - msb).is_power_of_two())
+                {
+                    *config = HybridUintConfig::new(split - 1, msb, lsb).expect("equivalent split");
+                }
+            }
+        }
     }
 
     /// Optimize the map for a closed collection of streams. Every emitted token,
@@ -1251,7 +1335,14 @@ mod tests {
         }
         for histogram in [vec![i32::MAX as u64 + 1], vec![u64::MAX, 1]] {
             assert!(matches!(
-                Model::build_candidate(&[], &[histogram], false, false, &EntropyOptions::default()),
+                Model::build_candidate(
+                    &[],
+                    &[histogram],
+                    false,
+                    false,
+                    &EntropyOptions::default(),
+                    false
+                ),
                 Err(Error::Limit(_))
             ));
         }
@@ -1742,6 +1833,64 @@ mod tests {
         // Independently read LZ77=0, simple context map=1, width=0, prefix=1.
         let first: Vec<u8> = (0..5).map(|bit| (bytes[0] >> bit) & 1).collect();
         assert_eq!(first, [0, 1, 0, 0, 1]);
+    }
+
+    #[test]
+    fn shorter_uint_headers_preserve_literals_and_separate_lengths() {
+        for (split, msb, lsb, maximum, lz, expected) in [
+            (4, 2, 0, 15, false, None),
+            (4, 2, 0, 16, false, Some(4)),
+            (4, 2, 2, 31, false, None),
+            (4, 2, 2, 32, false, Some(4)),
+            (4, 2, 1, 255, false, Some(3)),
+            (3, 2, 0, 129, false, Some(2)),
+            (2, 0, 1, 129, true, Some(1)),
+            (4, 2, 0, 15, true, None),
+            (4, 2, 0, 16, true, Some(4)),
+        ] {
+            let cfg = HybridUintConfig::new(split, msb, lsb).unwrap();
+            let options = EntropyOptions {
+                uint_config: UintConfigStrategy::Fixed(cfg),
+                max_histograms: 1,
+                ..Default::default()
+            };
+            let mut tokens: Vec<_> = (0..=maximum).map(|v| Token::literal(0, v)).collect();
+            if lz {
+                tokens.push(Token {
+                    context: 0,
+                    value: 12,
+                    is_length: true,
+                });
+                tokens.push(Token::literal(1, 0));
+            }
+            for coding in [Coding::Ans, Coding::Prefix] {
+                let streams = std::slice::from_ref(&tokens);
+                let mut model =
+                    Model::build_with_options(streams, 1 + usize::from(lz), lz, coding, &options)
+                        .unwrap();
+                let payload = |model: &Model| {
+                    let mut w = BitWriter::new(65536);
+                    model.write_stream(&tokens, &mut w).unwrap();
+                    let bits = w.bits_written();
+                    w.zero_pad_to_byte().unwrap();
+                    (bits, w.into_bytes().unwrap())
+                };
+                let original = payload(&model);
+                let bits = encoded(&model, streams).0;
+                model.shorten_uint_headers();
+                assert_eq!(original, payload(&model));
+                let changed = model.configs[0] != cfg;
+                assert_eq!(encoded(&model, streams).0 < bits, changed);
+                // The prefix alphabet includes length symbols, so the simple
+                // size guard conservatively keeps the original split here.
+                let want = if coding == Coding::Prefix && lz && expected.is_none() {
+                    split
+                } else {
+                    expected.unwrap_or(u32::from(model.log_alpha_size))
+                };
+                assert_eq!(model.configs[0].split_exponent(), want);
+            }
+        }
     }
 
     #[test]

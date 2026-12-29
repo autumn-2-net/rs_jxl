@@ -90,7 +90,7 @@ pub(crate) fn search(
         false,
         options,
         workers,
-        Some(&candidates),
+        SearchMode::Exact(&candidates),
     )
     .map(|plan| (plan, candidates.len()))
 }

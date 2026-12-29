@@ -225,12 +225,14 @@ pub(super) fn choose<T>(
             tokenize(tree)?
         };
         let start = Instant::now();
-        let base = Model::build_with_options(
+        let entropy = model_options(options, streams.len());
+        let base = Model::build_model(
             &streams,
             tree.leaves() + usize::from(lz77),
             lz77,
             options.entropy,
-            &model_options(options, streams.len()),
+            &entropy,
+            options.entropy_options.streaming_mode && !entropy.streaming_mode,
         )?;
         stats.model_seconds += start.elapsed().as_secs_f64();
         let offset_configs = if origin == Origin::Original

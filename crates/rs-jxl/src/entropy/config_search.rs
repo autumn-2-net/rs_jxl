@@ -17,7 +17,8 @@
 //! Fixed/streaming entry points validate and size from input streams; model
 //! construction can instead reuse already validated, uninjected raw counts.
 //! Only adaptive search allocates a transposed copy of the literal values.
-//! Adaptive histograms with at least 4096 values use enc_uint_histogram.h's
+//! Best search counts dense small literal ranges directly. Other adaptive
+//! histograms with at least 4096 values use enc_uint_histogram.h's
 //! refining (12,2,5) bins when every candidate is supported. This exact-work
 //! optimization is active without the source's experimental environment gate.
 //! It does not sample or change candidate tie order. Equivalent direct
@@ -105,6 +106,26 @@ struct WeightedUintHistogram {
 impl WeightedUintHistogram {
     const BINS: usize = (1 << 12) + (32 - 12) * (1 << 7);
 
+    /// Below the refining split, the literal itself indexes its exact bin.
+    /// Transposition already bounded each histogram's total by i32::MAX.
+    fn dense(data: &[u32], maximum: u32) -> Result<Self> {
+        let bins = maximum as usize + 1;
+        let mut counts = vec![0u32; bins];
+        for &value in data {
+            counts[value as usize] += 1;
+        }
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(bins)
+            .map_err(|_| Error::Limit("weighted uint histogram"))?;
+        for (value, count) in counts.into_iter().enumerate() {
+            if count != 0 {
+                values.push((value as u32, count));
+            }
+        }
+        Ok(Self { values })
+    }
+
     fn supports(cfg: HybridUintConfig) -> bool {
         cfg.split_exponent() <= 12
             && cfg.msb_in_token() <= 2
@@ -140,8 +161,16 @@ impl WeightedUintHistogram {
     }
 
     fn add_to(&self, cfg: HybridUintConfig, counts: &mut [u64]) -> u64 {
-        debug_assert!(Self::supports(cfg));
+        debug_assert!(Self::supports(cfg) || self.values.iter().all(|&(v, _)| v < 4096));
         let mut extra_bits = 0u64;
+        if self.values.len() < 8 {
+            for &(value, count) in &self.values {
+                let encoded = cfg.encode(value);
+                counts[encoded.token as usize] += u64::from(count);
+                extra_bits += u64::from(encoded.nbits) * u64::from(count);
+            }
+            return extra_bits;
+        }
         let mut values = [0; super::simd::TOKEN_BATCH];
         let mut tokens = [0; super::simd::TOKEN_BATCH];
         let mut widths = [0; super::simd::TOKEN_BATCH];
@@ -728,11 +757,12 @@ pub(super) fn choose_config_plan_and_histograms(
     lz77: bool,
     prefix_codes: bool,
     options: &EntropyOptions,
+    mode: SearchMode<'_>,
 ) -> Result<SearchPlan> {
     let use_workers = !crate::execution::is_serial()
         && rayon::current_thread_index().is_some()
         && crate::execution::worker_count() > 1;
-    search_config_plan_with_workers(
+    search_config_plan_with_candidates(
         streams,
         context_map,
         num_histograms,
@@ -740,7 +770,15 @@ pub(super) fn choose_config_plan_and_histograms(
         prefix_codes,
         options,
         use_workers,
+        mode,
     )
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SearchMode<'a> {
+    Source,
+    Group,
+    Exact(&'a [HybridUintConfig]),
 }
 
 fn search_config_plan_with_workers(
@@ -760,7 +798,7 @@ fn search_config_plan_with_workers(
         prefix_codes,
         options,
         use_workers,
-        None,
+        SearchMode::Source,
     )
 }
 
@@ -772,7 +810,7 @@ fn search_config_plan_with_candidates(
     prefix_codes: bool,
     options: &EntropyOptions,
     use_workers: bool,
-    candidate_override: Option<&[HybridUintConfig]>,
+    mode: SearchMode<'_>,
 ) -> Result<SearchPlan> {
     let _profile = crate::profile::scope("entropy.uint_config_search");
     crate::profile::note(
@@ -823,6 +861,10 @@ fn search_config_plan_with_candidates(
     let mut weighted_histograms = 0usize;
     let mut weighted_values = 0usize;
     let mut weighted_bins = 0usize;
+    let candidate_override = match mode {
+        SearchMode::Exact(candidates) => Some(candidates),
+        _ => None,
+    };
     let candidates = candidate_override.unwrap_or(match options.uint_config {
         UintConfigStrategy::Fast => &FAST_CONFIGS[..],
         UintConfigStrategy::Best => &BEST_CONFIGS[..],
@@ -840,7 +882,7 @@ fn search_config_plan_with_candidates(
             candidates,
             alphabet_size,
             literal_limit,
-            candidate_override.is_some(),
+            mode,
         )
     };
     let parallel = !crate::execution::is_serial()
@@ -942,9 +984,17 @@ fn search_histogram(
     candidates: &[HybridUintConfig],
     alphabet_size: usize,
     literal_limit: usize,
-    exact_values: bool,
+    mode: SearchMode<'_>,
 ) -> Result<HistogramChoice> {
-    let data = if exact_values && values.len() >= 512 {
+    let exact_values = matches!(mode, SearchMode::Exact(_));
+    let data = if !exact_values
+        && candidates.len() == BEST_CONFIGS.len()
+        && values.len() >= 128
+        && maximum < 4096
+        && 2 * (maximum as usize + 1) <= values.len()
+    {
+        HistogramValues::Weighted(WeightedUintHistogram::dense(values, maximum)?)
+    } else if exact_values && values.len() >= 512 {
         HistogramValues::Exact(head_tail::ExactValues::new(values)?)
     } else {
         HistogramValues::new(values, candidates)?
@@ -959,11 +1009,24 @@ fn search_histogram(
     let mut counts = vec![0; 256];
     let mut best_counts = vec![0; 256];
     let mut direct: Option<HybridUintConfig> = None;
-    for &cfg in candidates {
-        // With every value below the split, the tokens are the input values
-        // and there are no extra bits. Both signaling terms are monotone in
+    // For larger residual populations try keeping more high bits in the
+    // token. The (12,2,5) bins are exact below 4096. Above that threshold
+    // their two high bits are insufficient, so use the original values.
+    let extra: &[_] = if matches!(mode, SearchMode::Group) && values.len() >= 1024 && maximum >= 64
+    {
+        &[config(4, 4, 0), config(5, 5, 0), config(3, 3, 0)]
+    } else {
+        &[]
+    };
+    let raw = HistogramValues::Raw(values);
+    for &cfg in candidates.iter().chain(extra) {
+        // The first exponent above the split is also direct when all its
+        // mantissa bits are in the token. Both signaling terms are monotone in
         // their respective arguments. Earlier candidates win exact ties.
-        if maximum < cfg.split_token()
+        let is_direct = maximum < cfg.split_token()
+            || (cfg.split_exponent() == cfg.msb_in_token() + cfg.lsb_in_token()
+                && maximum / 2 < cfg.split_token());
+        if is_direct
             && let Some(prev) = direct
             && prev.split_exponent() <= cfg.split_exponent()
             && prev.split_exponent() - prev.msb_in_token()
@@ -972,7 +1035,11 @@ fn search_histogram(
             continue;
         }
         let Some(cost) = source_candidate_with_counts(
-            &data,
+            if matches!(mode, SearchMode::Group) && cfg.msb_in_token() > 2 && maximum >= 4096 {
+                &raw
+            } else {
+                &data
+            },
             maximum,
             cfg,
             alphabet_size,
@@ -982,7 +1049,7 @@ fn search_histogram(
         else {
             continue;
         };
-        if maximum < cfg.split_token() {
+        if is_direct {
             direct = Some(cfg);
         }
         if cost < best_cost {
@@ -1083,10 +1150,93 @@ mod tests {
                         best = cost;
                     }
                 }
-                let chosen =
-                    search_histogram(&values, maximum, &BEST_CONFIGS, 256, limit, false).unwrap();
+                let chosen = search_histogram(
+                    &values,
+                    maximum,
+                    &BEST_CONFIGS,
+                    256,
+                    limit,
+                    SearchMode::Source,
+                )
+                .unwrap();
                 assert_eq!(Some(chosen.config), expected);
             }
+        }
+    }
+
+    #[test]
+    fn closed_group_high_bits_match_unbinned_search_at_refining_boundary() {
+        for maximum in [63u32, 64, 4095, 4096, 65535] {
+            let values: Vec<_> = (0..8192u32)
+                .map(|i| {
+                    if i == 0 {
+                        maximum
+                    } else {
+                        (i * 1777) % (maximum + 1)
+                    }
+                })
+                .collect();
+            for limit in [224, 256] {
+                let mut best = f32::MAX;
+                let mut expected = None;
+                let extra = [config(4, 4, 0), config(5, 5, 0), config(3, 3, 0)];
+                for cfg in BEST_CONFIGS
+                    .into_iter()
+                    .chain(extra.into_iter().filter(|_| maximum >= 64))
+                {
+                    if let Some(cost) =
+                        source_candidate_cost(&values, maximum, cfg, 256, limit).unwrap()
+                        && cost < best
+                    {
+                        expected = Some(cfg);
+                        best = cost;
+                    }
+                }
+                let winner = search_histogram(
+                    &values,
+                    maximum,
+                    &BEST_CONFIGS,
+                    256,
+                    limit,
+                    SearchMode::Group,
+                )
+                .unwrap();
+                assert_eq!(Some(winner.config), expected);
+                let mut counts = vec![0; winner.counts.len()];
+                for &v in &values {
+                    counts[winner.config.encode(v).token as usize] += 1u64;
+                }
+                assert_eq!(winner.counts, counts);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_best_search_preserves_raw_costs_and_winning_counts() {
+        for (size, maximum) in [(128, 0), (511, 6), (4095, 63), (4096, 257), (8192, 4095)] {
+            let values: Vec<u32> = (0..size).map(|i| i % (maximum + 1)).collect();
+            let data =
+                HistogramValues::Weighted(WeightedUintHistogram::dense(&values, maximum).unwrap());
+            for config in BEST_CONFIGS {
+                let expected = source_candidate_cost(&values, maximum, config, 256, 224).unwrap();
+                let actual = source_candidate_cost_data(&data, maximum, config, 256, 224).unwrap();
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            }
+            let winner = search_histogram(
+                &values,
+                maximum,
+                &BEST_CONFIGS,
+                256,
+                224,
+                SearchMode::Source,
+            )
+            .unwrap();
+            assert_eq!(winner.weighted_bins, maximum as usize + 1);
+            let mut expected = vec![0u64; winner.counts.len()];
+            for value in values {
+                expected[winner.config.encode(value).token as usize] += 1;
+            }
+            assert_eq!(winner.counts, expected);
         }
     }
 
@@ -1178,9 +1328,16 @@ mod tests {
                 ..EntropyOptions::default()
             },
         ] {
-            let search =
-                choose_config_plan_and_histograms(&streams, &[0], 1, false, false, &options)
-                    .unwrap();
+            let search = choose_config_plan_and_histograms(
+                &streams,
+                &[0],
+                1,
+                false,
+                false,
+                &options,
+                SearchMode::Source,
+            )
+            .unwrap();
             assert!(search.counts.is_none());
             assert_eq!(
                 search.plan,
