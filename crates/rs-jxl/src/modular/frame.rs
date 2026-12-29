@@ -91,7 +91,7 @@ pub(super) fn encode_prepared_shared_borrowed_trial(
         .collect();
     let predefined =
         encode::predefined(prepared.iter().flat_map(|g| g.planes.iter()), options, bits)?;
-    let histories: Vec<_> = if predefined.is_none() && !options.refinement.enabled() {
+    let histories: Vec<_> = if predefined.is_none() {
         let mut remaining = CACHE_BYTES;
         prepared
             .iter()
@@ -131,8 +131,9 @@ pub(super) fn encode_prepared_shared_borrowed_trial(
         if super::refinement::single_pass(options)
             && super::refinement::reuse_literals(&tree, options)
         {
-            *raw_cache.borrow_mut() = Some(shared_raw(&prepared, &tree, options, &[])?);
+            *raw_cache.borrow_mut() = Some(shared_raw(&prepared, &tree, options, &histories)?);
         }
+        drop(histories);
         let raw_reused = std::cell::Cell::new(0usize);
         let (global, encoded) = super::refinement::choose(
             Some(&raw_cache),
@@ -418,6 +419,7 @@ pub(super) fn encode_prepared_independent(
                 &g.wp,
                 g.stream_id,
                 options,
+                history,
                 &mut writer,
             )?;
             writer.zero_pad_to_byte()?;

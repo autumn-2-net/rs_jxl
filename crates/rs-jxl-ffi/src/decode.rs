@@ -1,5 +1,5 @@
 use crate::{
-    Result, message, pixels,
+    Response, Result, message, pixels,
     request::{Operation, Options, Request},
 };
 use rs_jxl::decode::{self, DecodeOptions, DitherMode, SampleFormat};
@@ -45,7 +45,7 @@ pub(super) fn options(o: &Options) -> Result<DecodeOptions> {
     Ok(options)
 }
 
-pub fn execute(request: &Request, input: &[u8]) -> Result<(Value, Vec<u8>)> {
+pub fn execute(request: &Request, input: &[u8]) -> Result<Response> {
     execute_with_context(request, input, None)
 }
 
@@ -53,9 +53,10 @@ pub fn execute_with_context(
     request: &Request,
     input: &[u8],
     mut context: Option<&mut decode::Decoder>,
-) -> Result<(Value, Vec<u8>)> {
+) -> Result<Response> {
     if request.operation == Operation::ReadImage {
-        return read_image(input, request.options.strip_metadata.unwrap_or(false));
+        return read_image(input, request.options.strip_metadata.unwrap_or(false))
+            .map(crate::packed);
     }
     let options = options(&request.options)?;
     if let Some(decoder) = context.as_mut() {
@@ -72,7 +73,7 @@ pub fn execute_with_context(
                 "operation": "reconstruct_jpeg",
                 "bytes": bytes.len(),
             }),
-            bytes,
+            bytes.into(),
         ));
     }
     if request.operation == Operation::Info {
@@ -98,7 +99,7 @@ pub fn execute_with_context(
             .map_or(Value::Null, |f| metadata::header(f, 0));
         result["bytes_read"] = json!(image.bytes_read);
         result["complete"] = json!(true);
-        return Ok((result, Vec::new()));
+        return Ok((result, Vec::new().into()));
     }
     let target = if request.operation == Operation::DecodeToPng {
         // Targeted pixel decoding stops before container completion, so its
@@ -124,7 +125,7 @@ pub fn execute_with_context(
                 "bytes": bytes.len(),
                 "frame_index": target,
             }),
-            bytes,
+            bytes.into(),
         ));
     }
     let mut result = metadata::basic(
@@ -137,16 +138,26 @@ pub fn execute_with_context(
     result["complete"] = json!(image.complete);
     result["bytes_read"] = json!(image.bytes_read);
     result["output_intensity_target"] = json!(image.output_intensity_target);
-    let mut data = Vec::new();
+    let mut packed = Vec::new();
+    let mut single_plane = None;
+    let single_frame = image.frames.len() == 1;
     let mut frames = Vec::new();
     for frame in image.frames {
-        let mut value = pixels::append_owned(
-            &mut data,
-            frame.pixels,
-            frame.width,
-            frame.height,
-            frame.layout.channels(),
-        )?;
+        let channels = frame.layout.channels();
+        let mut value = if single_frame && frame.extra_planes.is_empty() {
+            let (descriptor, output) =
+                pixels::Output::single_plane(frame.pixels, frame.width, frame.height, channels)?;
+            single_plane = Some(output);
+            descriptor
+        } else {
+            pixels::append_owned(
+                &mut packed,
+                frame.pixels,
+                frame.width,
+                frame.height,
+                channels,
+            )?
+        };
         value["index"] = json!(frame.index);
         value["duration"] = json!(frame.duration_ticks);
         value["name"] = json!(frame.name);
@@ -164,14 +175,15 @@ pub fn execute_with_context(
             .zip(&image.info.extra_channels)
             .enumerate()
         {
-            let mut extra = pixels::append(&mut data, plane, frame.width, frame.height, 1)?;
+            let mut extra = pixels::append(&mut packed, plane, frame.width, frame.height, 1)?;
             pixels::merge(&mut extra, metadata::extra(info, index));
             extras.push(extra);
         }
         value["extra_channels"] = json!(extras);
         frames.push(value);
     }
-    if data.len() > options.limits.max_output_bytes {
+    let data = single_plane.unwrap_or_else(|| packed.into());
+    if data.as_bytes().len() > options.limits.max_output_bytes {
         return Err("packed output exceeds max_output_bytes".into());
     }
     result["frames"] = json!(frames);

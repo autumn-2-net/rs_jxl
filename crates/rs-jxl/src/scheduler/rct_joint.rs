@@ -463,9 +463,10 @@ fn run(
     let screen = screen_rcts(image, settings)?;
     let mut ordinary = CandidateParams::default().backend(9)?;
     ordinary.patches = Override::Off;
-    ordinary.max_properties =
-        Some(ordinary.previous_channel_budget(base.modular.source_tool_defaults) as u8);
+    ordinary.resolve_previous_channels(image.channel_count(), base.modular.source_tool_defaults);
     let mut planned = vec![(RctJointTrialKind::NativeE9Baseline, ordinary.clone())];
+    // The explicit controls compare complete previous-channel property sets.
+    ordinary.previous_property_subset = 4;
     for previous in 0..=2 {
         let mut params = ordinary.clone();
         params.max_properties = Some(previous);

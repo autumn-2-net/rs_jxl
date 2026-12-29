@@ -152,8 +152,7 @@ pub fn source_patch_reference_policy(
     resources: NativeResourcePolicy,
 ) -> Result<SourcePatchReferencePolicy> {
     let mut reference = params.clone();
-    reference.max_properties =
-        Some(params.previous_channel_budget(base.modular.source_tool_defaults) as u8);
+    reference.resolve_previous_channels(image.channel_count(), base.modular.source_tool_defaults);
     // RoundtripPatchFrame receives the post-frame-fallback speed, but resets
     // responsive to 0 before selecting the atlas's predictor/transforms/tree.
     reference.speed_tier = params.modular_speed_tier();
@@ -176,7 +175,7 @@ pub fn source_patch_reference_policy(
             learning_fraction: params.learning_fraction,
             max_previous_channels: params
                 .previous_channel_budget(base.modular.source_tool_defaults),
-            previous_property_subset: params.previous_property_subset,
+            previous_property_subset: reference.previous_property_subset,
             num_extra_channels: image.metadata().extra_channels.len(),
             is_gray: image.color_channels() == 1,
             ..Default::default()
@@ -245,8 +244,8 @@ fn project_native_metadata(
     {
         resolved_params.buffering = SourceBuffering::StreamingAbove2048;
     }
-    resolved_params.max_properties =
-        Some(params.previous_channel_budget(base.modular.source_tool_defaults) as u8);
+    resolved_params
+        .resolve_previous_channels(image.channel_count(), base.modular.source_tool_defaults);
     let params = &resolved_params;
     params.validate()?;
     image.metadata().validate()?;

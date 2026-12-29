@@ -86,14 +86,13 @@ pub struct CandidateParams {
     /// weighted-predictor parameter search. Part of candidate/cache identity.
     pub tree_mode: TreeMode,
     pub learning_fraction: f32,
-    /// None selects prev1 at e9, prev2 at e10, and prev0 otherwise.
+    /// None selects up to two previous channels at e9/e10 and zero otherwise.
     /// Some(0) explicitly disables cross-channel properties.
     pub max_properties: Option<u8>,
-    /// Opt-in restriction of the standard previous-channel property set at
-    /// source effort 9/10 (modular speed tier <= 1): 4 keeps all four
-    /// properties per previous channel (upstream default), 2 keeps signed
-    /// sample + signed residual (17, 19), 1 keeps the signed residual only
-    /// (19). Part of candidate/cache identity; the default path is unchanged.
+    /// Zero selects the effort default. Automatic e9 with two references
+    /// uses signed samples and residuals (2). Other efforts and explicit
+    /// channel counts keep all four properties (4). An explicit 1 keeps
+    /// only the signed residual. Part of candidate/cache identity.
     pub previous_property_subset: u8,
     pub lz77_careful_first_pass: bool,
     pub bucket_matcher: bool,
@@ -121,7 +120,7 @@ impl Default for CandidateParams {
             tree_mode: TreeMode::Default,
             learning_fraction: 0.5,
             max_properties: None,
-            previous_property_subset: 4,
+            previous_property_subset: 0,
             lz77_careful_first_pass: false,
             bucket_matcher: false,
             precise_entropy: false,
@@ -148,9 +147,9 @@ impl CandidateParams {
                 "invalid lossless candidate parameters".into(),
             ));
         }
-        if !matches!(self.previous_property_subset, 1 | 2 | 4) {
+        if !matches!(self.previous_property_subset, 0 | 1 | 2 | 4) {
             return Err(Error::InvalidInput(
-                "previous-channel property subset must be 1, 2 or 4".into(),
+                "previous-channel property subset must be automatic (0), 1, 2 or 4".into(),
             ));
         }
         Ok(())
@@ -270,10 +269,11 @@ impl CandidateParams {
         let previous_channels = self
             .previous_channel_budget(true)
             .min(channels.saturating_sub(1));
+        let previous_property_subset = self.previous_subset(previous_channels);
         if speed_tier > 1 {
             order.extend((0..previous_channels).map(|i| 16 + i as u32 * 4 + 3));
         } else {
-            match self.previous_property_subset {
+            match previous_property_subset {
                 1 => order.extend((0..previous_channels).map(|i| 16 + i as u32 * 4 + 3)),
                 2 => order.extend(
                     (0..previous_channels)
@@ -295,17 +295,41 @@ impl CandidateParams {
             node_threshold: u32::try_from(75 + 14 * i32::from(speed_tier))
                 .expect("validated source tier has a positive threshold"),
             previous_channels,
-            previous_property_subset: self.previous_property_subset,
+            previous_property_subset,
         }
     }
 
     pub(crate) fn previous_channel_budget(&self, native_defaults: bool) -> usize {
-        let automatic = match (native_defaults, self.modular_speed_tier()) {
-            (true, 0) => 2,
-            (true, 1) => 1,
-            _ => 0,
+        let automatic = if native_defaults && matches!(self.modular_speed_tier(), 0 | 1) {
+            2
+        } else {
+            0
         };
         usize::from(self.max_properties.unwrap_or(automatic))
+    }
+
+    fn previous_subset(&self, previous_channels: usize) -> u8 {
+        match self.previous_property_subset {
+            // Two signed pairs keep the same four-property training budget
+            // as a single full reference. A lone reference keeps its magnitudes.
+            0 if self.max_properties.is_none()
+                && self.modular_speed_tier() == 1
+                && previous_channels == 2 =>
+            {
+                2
+            }
+            0 => 4,
+            subset => subset,
+        }
+    }
+
+    pub(super) fn resolve_previous_channels(&mut self, channels: usize, native_defaults: bool) {
+        // Resolve the subset while the difference between auto and an
+        // explicit count is still visible. Patch atlas projection can repeat this.
+        let budget = self.previous_channel_budget(native_defaults);
+        self.previous_property_subset =
+            self.previous_subset(budget.min(channels.saturating_sub(1)));
+        self.max_properties = Some(budget as u8);
     }
 }
 

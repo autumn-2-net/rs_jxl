@@ -19,7 +19,7 @@ pub struct RsJxlRequest {
 /// Opaque to C. Immutable buffers are owned until rs_jxl_result_free.
 pub struct RsJxlResult {
     json: Vec<u8>,
-    data: Vec<u8>,
+    data: crate::pixels::Output,
     code: i32,
 }
 
@@ -34,12 +34,15 @@ impl RsJxlResult {
         }
         Self {
             json: json.to_string().into_bytes(),
-            data: Vec::new(),
+            data: Vec::new().into(),
             code,
         }
     }
 
-    pub(crate) fn success(json: serde_json::Value, data: Vec<u8>) -> crate::Result<Self> {
+    pub(crate) fn success(
+        json: serde_json::Value,
+        data: crate::pixels::Output,
+    ) -> crate::Result<Self> {
         Ok(Self {
             json: serde_json::to_vec(&json).map_err(|error| {
                 crate::Error::new(crate::ErrorKind::Internal, error.to_string())
@@ -168,7 +171,11 @@ unsafe fn buffer(result: *const RsJxlResult, length: *mut usize, json: bool) -> 
         return ptr::null();
     }
     let result = unsafe { &*result };
-    let bytes = if json { &result.json } else { &result.data };
+    let bytes = if json {
+        result.json.as_slice()
+    } else {
+        result.data.as_bytes()
+    };
     if !length.is_null() {
         unsafe { ptr::write_unaligned(length, bytes.len()) };
     }
@@ -222,6 +229,6 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&result.json).unwrap();
         assert_eq!(json["error"], "Rust panic during execution");
         assert_eq!(json["error_kind"], "internal");
-        assert!(result.data.is_empty());
+        assert!(result.data.as_bytes().is_empty());
     }
 }

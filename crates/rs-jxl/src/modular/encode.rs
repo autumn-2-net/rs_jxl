@@ -62,7 +62,7 @@ pub struct ModularOptions {
     /// Source e9/e10 learned-tree defaults, including shared e10 training parallelism.
     pub source_ma_defaults: bool,
     /// Automatic e7–10 screened palettes, e9/e10 Sparse LZ77, previous-channel
-    /// properties (e9 prev1, e10 prev2) and e10 large-image routing.
+    /// properties (up to two channels at e9/e10) and e10 large-image routing.
     /// Explicit source tool settings take precedence.
     pub source_tool_defaults: bool,
     /// Source projection may supply e9/e10 post-training defaults when enabled.
@@ -1253,7 +1253,9 @@ pub(crate) fn write_prepared_stream(
         let history = super::weighted_history::History::new(planes, wp, options);
         let tree = learn(planes, options, &wp, stream_id, bits, history.as_ref())?;
         if options.refinement.enabled() {
-            super::refinement::write_local(&tree, planes, &wp, stream_id, options, writer)?;
+            super::refinement::write_local(
+                &tree, planes, &wp, stream_id, options, history, writer,
+            )?;
             return Ok(());
         }
         let (tokens, has_matches) = group_stream_with_history(

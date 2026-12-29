@@ -23,10 +23,8 @@
 //! allocation/traversal, using encode::legacy_sample_count's checked target.
 //! Source gathering dispatches the exact Weighted/Gradient candidate pair once,
 //! retaining generic candidate order for all other sets and unchanged WP state.
-//! Serial and channel/wave gathering share source no-edge row segmentation:
-//! y > 1, width > 8, no configured reference slots, and x in 2..width-2.
-//! Safe row slices replace per-pixel edge tests only in that interior. Borders,
-//! narrow planes and reference-enabled rows keep the general neighbor loader.
+//! Compare the sliced interior against the generic loader with and without
+//! references. Borders and narrow planes always use the generic loader.
 //! Source AddSample narrows the wide predictor difference to i32 before token
 //! quantization. This is not the encoder's multiplier path: that path must do
 //! wide subtraction/division before narrowing its quotient for PackSigned.
@@ -935,26 +933,21 @@ fn stripe_channel_wave_and_null_pool_paths_preserve_population_and_limits() {
 }
 
 #[test]
-fn no_edge_rows_match_generic_neighbors_and_exact_source_guards() {
+fn no_edge_rows_match_generic_neighbors_and_geometry_guards() {
     for width in [0, 1, 2, 3, 7, 8, 9, 10, 17, 33] {
         let plane = deep_channel(width, 7);
         for y in 0..plane.height {
-            for previous in [0, 1, 2] {
-                assert_eq!(
-                    has_no_edge_interior(width, y, previous),
-                    width >= 9 && y >= 2 && previous == 0
-                );
-            }
+            assert_eq!(has_no_edge_interior(width, y), width >= 9 && y >= 2);
             let mut actual = Vec::new();
             let mut pixel = |x, value, neighbors, interior| {
                 assert_eq!(
                     interior,
-                    has_no_edge_interior(width, y, 0) && (2..width - 2).contains(&x)
+                    has_no_edge_interior(width, y) && (2..width - 2).contains(&x)
                 );
                 actual.push((x, value, neighbors));
                 Ok(())
             };
-            if has_no_edge_interior(width, y, 0) {
+            if has_no_edge_interior(width, y) {
                 visit_source_row::<false>(&plane, y, 0..2, &mut pixel).unwrap();
                 visit_source_row::<true>(&plane, y, 2..width - 2, &mut pixel).unwrap();
                 visit_source_row::<false>(&plane, y, width - 2..width, &mut pixel).unwrap();
@@ -1110,7 +1103,7 @@ fn no_edge_gather_preserves_rng_and_wp_through_rejected_pixels_and_row_transitio
 }
 
 #[test]
-fn no_edge_reference_slot_guard_preserves_missing_and_mismatched_references() {
+fn no_edge_rows_preserve_missing_and_mismatched_references() {
     let mut channels = [
         deep_channel(17, 97),
         deep_channel(9, 97),
@@ -1128,7 +1121,7 @@ fn no_edge_reference_slot_guard_preserves_missing_and_mismatched_references() {
     for previous in [0, 1, 2] {
         policy.previous_channels = previous;
         policy.properties = (0..16 + 4 * previous).collect();
-        assert_eq!(has_no_edge_interior(17, 2, previous), previous == 0);
+        assert!(has_no_edge_interior(17, 2));
         let mut expected = Vec::new();
         let expected_stats = visit_source_samples_generic(
             &[&input],

@@ -15,7 +15,13 @@ pub use abi::*;
 pub use contexts::*;
 pub use error::{Error, ErrorKind, Result, message};
 
-fn execute_json(json: &[u8], data: &[u8]) -> Result<(serde_json::Value, Vec<u8>)> {
+type Response = (serde_json::Value, pixels::Output);
+
+fn packed((json, bytes): (serde_json::Value, Vec<u8>)) -> Response {
+    (json, bytes.into())
+}
+
+fn execute_json(json: &[u8], data: &[u8]) -> Result<Response> {
     let request: request::Request = serde_json::from_slice(json).map_err(message)?;
     use request::ValidatedRequest::*;
     match request.validate_typed()? {
@@ -27,6 +33,7 @@ fn execute_json(json: &[u8], data: &[u8]) -> Result<(serde_json::Value, Vec<u8>)
         | DecodeToPng { .. }
         | Info { .. }
         | ReconstructJpeg { .. }
-        | ReadImage { .. } => decode::execute(&request, data),
+        | ReadImage { .. } => return decode::execute(&request, data),
     }
+    .map(packed)
 }

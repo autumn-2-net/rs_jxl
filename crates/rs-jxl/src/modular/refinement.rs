@@ -441,6 +441,7 @@ pub(super) fn write_local(
     wp: &weighted::Header,
     stream_id: usize,
     options: &encode::ModularOptions,
+    history: Option<super::weighted_history::History<'_>>,
     writer: &mut BitWriter,
 ) -> Result<()> {
     let views = [training::TrainingStream {
@@ -451,15 +452,17 @@ pub(super) fn write_local(
     let cache_raw = options.lz77 && reuse_literals(tree, options);
     let raw_cache = LiteralCache::default();
     if single_pass(options) && reuse_literals(tree, options) {
-        *raw_cache.borrow_mut() = Some(vec![super::tokens::tokenize(
+        *raw_cache.borrow_mut() = Some(vec![super::tokens::tokenize_with_history(
             planes,
             tree,
             wp,
             options.previous_channels,
             stream_id,
             false,
+            history.as_ref(),
         )?]);
     }
+    drop(history);
     let raw_reused = Cell::new(0);
     let best = choose(
         Some(&raw_cache),

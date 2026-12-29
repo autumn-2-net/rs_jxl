@@ -141,7 +141,9 @@ See [single-pass MA](MA_SINGLE_PASS_DEFAULT_20261114.md) and
 
 Ordinary pixel-lossless efforts 7–10 use screened palette ordering and flat
 palette lookup. Efforts 9 and 10 also enable Sparse LZ77. The MA tree can
-use up to one previous transformed channel at effort 9 and two at effort 10.
+use up to two previous transformed channels at either effort. With two
+references, effort 9 uses the signed sample and gradient residual of each.
+Effort 10 and inputs with a single reference also use their absolute values.
 Effort 10 retains the Variable predictor. With default candidate
 settings, it uses local frame areas for integer inputs above 8 bits with a
 dimension over 2048 and for images over 33,554,432 pixels. This requires more
@@ -157,9 +159,10 @@ existing tool defaults. Python does not expose a separate `source_max_properties
 
 The equivalent CLI command is `rs-jxl encode in.png out.jxl --source-effort 9
 --no-source-tool-defaults`. CLI
-`--source-max-properties N` defaults to auto (prev1 at e9, prev2 at e10),
+`--source-max-properties N` defaults to auto (up to two at e9 and e10),
 `0` disables previous-channel properties, and nonzero selects a count clamped
-by transformed channels. Explicit counts remain effective with the coarse opt-out.
+by transformed channels. Explicit counts remain effective with the coarse opt-out
+and use all four properties per channel unless `--source-prev-props` is set.
 
 Source Add patches default to channel-parallel sparse MA gathering only after
 the detector actually produces a reference/residual plan and `threads > 1`.

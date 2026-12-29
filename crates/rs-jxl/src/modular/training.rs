@@ -23,10 +23,9 @@
 //! allocation/traversal, using encode::legacy_sample_count's checked target.
 //! Source gathering dispatches the exact Weighted/Gradient candidate pair once,
 //! retaining generic candidate order for all other sets and unchanged WP state.
-//! Serial and channel/wave gathering share source no-edge row segmentation:
-//! y > 1, width > 8, no configured reference slots, and x in 2..width-2.
-//! Safe row slices replace per-pixel edge tests only in that interior. Borders,
-//! narrow planes and reference-enabled rows keep the general neighbor loader.
+//! Serial and channel/wave gathering use sliced rows for y > 1, width > 8,
+//! and x in 2..width-2. Reference planes use the same interior after matching
+//! dimensions and shifts. Borders and narrow planes keep the general loader.
 //! Source AddSample narrows the wide predictor difference to i32 before token
 //! quantization. This is not the encoder's multiplier path: that path must do
 //! wide subtraction/division before narrowing its quotient for PackSigned.
@@ -1202,11 +1201,11 @@ fn visit_source_channel(
     }
 }
 
-/// GatherTreeData's references.w is the configured property-slot count, not
-/// the number of earlier matching channels found for this particular plane.
+/// Reference properties read a separate, already validated plane. They do
+/// not change the neighbor geometry or WP state of the current channel.
 #[inline]
-fn has_no_edge_interior(width: usize, y: usize, previous_channels: usize) -> bool {
-    y > 1 && width > 8 && previous_channels == 0
+fn has_no_edge_interior(width: usize, y: usize) -> bool {
+    y > 1 && width > 8
 }
 
 #[inline(always)]
@@ -1218,7 +1217,7 @@ fn visit_source_row<const NO_EDGE: bool>(
 ) -> Result<()> {
     let width = channel.width;
     if NO_EDGE {
-        debug_assert!(has_no_edge_interior(width, y, 0));
+        debug_assert!(has_no_edge_interior(width, y));
         debug_assert!(columns.start >= 2 && columns.end <= width - 2);
         let begin = y * width;
         let row = &channel.samples[begin..begin + width];
@@ -1615,17 +1614,17 @@ fn visit_source_range_impl<const PAIR: bool, const INTERIOR: bool>(
                     // Reference properties are stateless; skipped samples need no loads.
                     for (i, reference) in references.iter().enumerate() {
                         let v = reference.samples[position];
-                        let left = if x > 0 {
+                        let left = if interior || x > 0 {
                             reference.samples[position - 1]
                         } else {
                             0
                         };
-                        let top = if y > 0 {
+                        let top = if interior || y > 0 {
                             reference.samples[position - width]
                         } else {
                             left
                         };
-                        let nw = if x > 0 && y > 0 {
+                        let nw = if interior || (x > 0 && y > 0) {
                             reference.samples[position - width - 1]
                         } else {
                             left
@@ -1660,7 +1659,7 @@ fn visit_source_range_impl<const PAIR: bool, const INTERIOR: bool>(
                 Ok(())
             }
         };
-        if INTERIOR && has_no_edge_interior(width, y, policy.previous_channels) {
+        if INTERIOR && has_no_edge_interior(width, y) {
             visit_source_row::<false>(channel, y, 0..2, &mut pixel)?;
             visit_source_row::<true>(channel, y, 2..width - 2, &mut pixel)?;
             visit_source_row::<false>(channel, y, width - 2..width, &mut pixel)?;

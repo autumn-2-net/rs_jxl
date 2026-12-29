@@ -473,7 +473,7 @@ fn unaligned_local_trials_preserve_prefix_and_have_no_larger_payload() {
         let mut refined = BitWriter::new(1 << 20);
         refined.write(prefix, (1 << prefix) - 1).unwrap();
         options.refinement.entropy = true;
-        write_local(&tree(), &planes, &wp, 0, &options, &mut refined).unwrap();
+        write_local(&tree(), &planes, &wp, 0, &options, None, &mut refined).unwrap();
         assert!(refined.bits_written() <= base.bits_written());
         refined.zero_pad_to_byte().unwrap();
         assert_eq!(
@@ -518,7 +518,7 @@ fn local_source_lz_offset_reuse_reparses_and_preserves_actual_cost_selection() {
     });
     options.refinement.receipt = Some(receipt.clone());
     let mut optimized = BitWriter::new(1 << 20);
-    write_local(&tree, &planes, &wp, 4, &options, &mut optimized).unwrap();
+    write_local(&tree, &planes, &wp, 4, &options, None, &mut optimized).unwrap();
     let stats = receipt.snapshot();
     assert_eq!(stats.offset_proposals, 1);
     assert_eq!(stats.offset_raw_reused_tokens, 1024);
@@ -672,7 +672,7 @@ fn offset_routing_fallback_retokenizes_instead_of_reusing_contexts() {
             options.refinement.leaves = refit;
             options.refinement.receipt = Some(receipt.clone());
             let mut actual = BitWriter::new(1 << 20);
-            write_local(&tree, &planes, &wp, 0, &options, &mut actual).unwrap();
+            write_local(&tree, &planes, &wp, 0, &options, None, &mut actual).unwrap();
             let stats = receipt.snapshot();
             assert_eq!(stats.offset_proposals, 1, "lz={lz77}, refit={refit}");
             assert_eq!(stats.offset_token_fits, 0);

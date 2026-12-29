@@ -313,7 +313,8 @@ fn weighted_history_reuses_exact_gather_predictions_and_tokens() {
 
 #[test]
 fn weighted_history_local_learning_and_parallel_tokenization_preserve_results() {
-    use crate::modular::{tokens, weighted_history::History};
+    use crate::bit_writer::BitWriter;
+    use crate::modular::{refinement, tokens, weighted_history::History};
     let channels = [
         channel(257, 129, -17),
         channel(257, 129, 7),
@@ -322,6 +323,10 @@ fn weighted_history_local_learning_and_parallel_tokenization_preserve_results() 
     let header = weighted::Header::default();
     let mut opts = options();
     opts.source_gather = Some(GatherOptions::default());
+    opts.refinement.offsets = Some(refinement::OffsetOptions {
+        mode: refinement::OffsetMode::DistributionSinglePass,
+        ..Default::default()
+    });
     opts.sampling.as_mut().unwrap().max_channel_size = usize::MAX;
     let input = stream(&channels, 0);
     let history = History::new(&channels, header, &opts).unwrap();
@@ -351,6 +356,17 @@ fn weighted_history_local_learning_and_parallel_tokenization_preserve_results() 
         .unwrap(),
         expected
     );
+    // Offsets are learned from the initial literals. Reusing WP results
+    // must also preserve the final model and all bits of the local stream.
+    let write = |history| {
+        let mut writer = BitWriter::new(1 << 20);
+        refinement::write_local(&tree, &channels, &header, 19, &opts, history, &mut writer)
+            .unwrap();
+        let len = writer.bits_written();
+        writer.zero_pad_to_byte().unwrap();
+        (len, writer.into_bytes().unwrap())
+    };
+    assert_eq!(write(Some(history)), write(None));
     let mut striped = opts.clone();
     striped.source_gather.as_mut().unwrap().stripes = 2;
     assert!(History::new(&channels, header, &striped).is_none());

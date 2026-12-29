@@ -115,14 +115,13 @@ pub(crate) struct EncodeArgs {
     #[arg(long, conflicts_with = "manual_tools")]
     pub(crate) source_precise_entropy: bool,
     /// Previous-channel MA properties (0..=16; 0 explicitly disables them).
-    /// Omission selects prev1 at e9 and prev2 at e10. Counts are clamped by channel count.
+    /// E9 and E10 default to two references, limited by available channels.
     #[arg(long, value_name = "N", conflicts_with = "manual_tools",
           value_parser = clap::value_parser!(u8).range(0..=16))]
     pub(crate) source_max_properties: Option<u8>,
-    /// Opt-in previous-channel property subset at source effort 9/10: 4 keeps
-    /// the full upstream set per channel, 2 keeps signed sample + signed
-    /// residual (17, 19), 1 keeps the signed residual only (19). Effective
-    /// only when previous-channel properties are enabled.
+    /// Previous-channel properties at e9/e10. 4 uses all, 2 uses signed
+    /// sample and residual, 1 uses signed residual. Automatic E9 with two
+    /// references uses 2. E10 and explicit --source-max-properties use 4.
     #[arg(long, value_name = "N", conflicts_with = "manual_tools", value_parser = parse_prev_props)]
     pub(crate) source_prev_props: Option<u8>,
     /// Opt-in careful first LZ77 pass instead of the fast prefix matcher.

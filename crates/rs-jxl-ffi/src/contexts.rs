@@ -9,7 +9,7 @@ use rs_jxl::{
     decode::{DecodeOptions, Decoder},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
     Error, ErrorKind, Result, RsJxlRequest, RsJxlResult, abi, analysis, decode, encode, layers,
@@ -49,7 +49,7 @@ pub struct RsJxlContext {
 }
 
 impl RsJxlContext {
-    fn execute(&mut self, json: &[u8], data: &[u8]) -> Result<(Value, Vec<u8>)> {
+    fn execute(&mut self, json: &[u8], data: &[u8]) -> Result<crate::Response> {
         if self.poisoned {
             return Err(Error::new(
                 ErrorKind::Internal,
@@ -73,16 +73,16 @@ impl RsJxlContext {
         use ValidatedRequest::*;
         let result = match (&mut self.resources, request_kind) {
             (Resources::Encoder(encoder), Encode { .. } | EncodeMultiframe { .. }) => {
-                encode::execute_with_context(&request, data, Some(encoder))
+                encode::execute_with_context(&request, data, Some(encoder)).map(crate::packed)
             }
             (Resources::Encoder(encoder), EncodeLayers { .. }) => {
-                layers::execute(&request, data, Some(encoder))
+                layers::execute(&request, data, Some(encoder)).map(crate::packed)
             }
             (Resources::Encoder(encoder), TranscodeJpeg { .. }) => {
-                encode::transcode_with_context(&request, data, Some(encoder))
+                encode::transcode_with_context(&request, data, Some(encoder)).map(crate::packed)
             }
             (Resources::Encoder(encoder), AnalyzeMultiframe { .. }) => {
-                analysis::execute(&request, data, Some(encoder))
+                analysis::execute(&request, data, Some(encoder)).map(crate::packed)
             }
             (
                 Resources::Decoder(decoder),
@@ -146,8 +146,10 @@ pub unsafe extern "C" fn rs_jxl_context_create(
                 ),
             };
             // Serialize success before transferring ownership to the caller.
-            let result =
-                RsJxlResult::success(json!({"kind": kind, "threads": spec.threads}), Vec::new())?;
+            let result = RsJxlResult::success(
+                json!({"kind": kind, "threads": spec.threads}),
+                Vec::new().into(),
+            )?;
             let context = Box::new(RsJxlContext {
                 resources,
                 threads: spec.threads,

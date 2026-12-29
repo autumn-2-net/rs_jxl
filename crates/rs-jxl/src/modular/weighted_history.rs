@@ -30,7 +30,9 @@ impl<'a> History<'a> {
             || options.tree_groups.is_some()
             || options.block_context.is_some()
             || options.fast_context.is_some()
-            || options.refinement.enabled()
+            // Single-pass offsets fit the unmodified tree's literal stream.
+            // That first walk can reuse the sampled planes' exact WP state.
+            || (options.refinement.enabled() && !super::refinement::single_pass(options))
             || options
                 .source_gather
                 .as_ref()

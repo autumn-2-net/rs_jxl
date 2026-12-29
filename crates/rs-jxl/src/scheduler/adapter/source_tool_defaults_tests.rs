@@ -30,12 +30,22 @@ fn ordinary_e9_and_e10_enable_all_three_tools_without_patch_or_search() {
             let params = CandidateParams::default().backend(effort).unwrap();
             let projected = project_native(&params, &image, &EncodeOptions::default()).unwrap();
             let expected = match effort {
-                9 => 1,
-                10 => 2,
+                9 | 10 => 2,
                 _ => 0,
             }
             .min(layout.channels() - 1);
             assert_eq!(projected.training.previous_channels, expected);
+            let expected_properties: &[u32] = match (effort, expected) {
+                (_, 0) => &[],
+                (_, 1) => &[16, 17, 18, 19],
+                (9, 2) => &[17, 19, 21, 23],
+                (10, 2) => &[16, 17, 18, 19, 20, 21, 22, 23],
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                projected.training.properties.get(16..).unwrap_or_default(),
+                expected_properties
+            );
             let options = projected.exact_options().unwrap();
             assert_eq!(options.modular.previous_channels, expected);
             assert_eq!(
@@ -119,27 +129,13 @@ fn e10_auto_distributes_large_wide_frames_and_respects_overrides() {
 #[test]
 fn default_tools_cover_fullframe_streaming_and_patch_atlas() {
     let image = image(385, 257, PixelLayout::Rgb);
-    for (effort, buffering, responsive, patch, streaming, previous) in [
-        (
-            9,
-            SourceBuffering::FullFrame,
-            false,
-            Override::Off,
-            false,
-            1,
-        ),
-        (9, SourceBuffering::Streaming, false, Override::Off, true, 1),
-        (9, SourceBuffering::FullFrame, true, Override::Off, false, 1),
-        (9, SourceBuffering::Auto, false, Override::On, false, 1),
-        (
-            10,
-            SourceBuffering::Streaming,
-            false,
-            Override::Off,
-            true,
-            2,
-        ),
-        (10, SourceBuffering::Auto, false, Override::On, false, 2),
+    for (effort, buffering, responsive, patch, streaming) in [
+        (9, SourceBuffering::FullFrame, false, Override::Off, false),
+        (9, SourceBuffering::Streaming, false, Override::Off, true),
+        (9, SourceBuffering::FullFrame, true, Override::Off, false),
+        (9, SourceBuffering::Auto, false, Override::On, false),
+        (10, SourceBuffering::Streaming, false, Override::Off, true),
+        (10, SourceBuffering::Auto, false, Override::On, false),
     ] {
         let mut params = CandidateParams::default().backend(effort).unwrap();
         params.group_size_shift = Some(0);
@@ -151,7 +147,14 @@ fn default_tools_cover_fullframe_streaming_and_patch_atlas() {
             .exact_options()
             .unwrap();
         assert_eq!(options.modular.entropy_options.streaming_mode, streaming);
-        assert_eq!(options.modular.previous_channels, previous);
+        assert_eq!(options.modular.previous_channels, 2);
+        let sampling = options.modular.sampling.as_ref().unwrap();
+        let expected: &[usize] = if effort == 9 {
+            &[17, 19, 21, 23]
+        } else {
+            &[16, 17, 18, 19, 20, 21, 22, 23]
+        };
+        assert_eq!(&sampling.properties[16..], expected);
         assert_eq!(
             options.modular.source_lz77.as_ref().unwrap().quick,
             SourceQuickMode::Sparse
@@ -161,9 +164,13 @@ fn default_tools_cover_fullframe_streaming_and_patch_atlas() {
         assert_eq!(palette.tools.order, PaletteOrder::ScreenedRuns);
         if patch == Override::On {
             let policy = options.source_patch_reference.unwrap();
-            assert_eq!(policy.sampling.max_previous_channels, previous);
+            assert_eq!(policy.sampling.max_previous_channels, 2);
             let reference = policy.resolve(&image).unwrap();
-            assert_eq!(reference.modular.previous_channels, previous);
+            assert_eq!(reference.modular.previous_channels, 2);
+            assert_eq!(
+                &reference.modular.sampling.as_ref().unwrap().properties[16..],
+                expected
+            );
             assert_eq!(
                 reference.modular.source_lz77.unwrap().quick,
                 SourceQuickMode::Sparse
@@ -178,7 +185,7 @@ fn default_tools_cover_fullframe_streaming_and_patch_atlas() {
 
 #[test]
 fn default_optout_and_explicit_zero_or_tool_overrides_are_preserved() {
-    check_tool_overrides(9, 1);
+    check_tool_overrides(9, 2);
     check_tool_overrides(10, 2);
 }
 
@@ -238,6 +245,10 @@ fn check_tool_overrides(effort: u8, automatic: usize) {
                 .exact_options()
                 .unwrap();
             assert_eq!(actual.modular.previous_channels, usize::from(count));
+            assert_eq!(
+                actual.modular.sampling.as_ref().unwrap().properties.len(),
+                16 + 4 * usize::from(count)
+            );
             assert_eq!(
                 actual.modular.source_lz77.unwrap().quick,
                 SourceQuickMode::Off

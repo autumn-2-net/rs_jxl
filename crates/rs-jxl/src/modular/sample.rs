@@ -221,11 +221,10 @@ pub struct SourcePolicy {
     pub num_streams: usize,
     pub learning_fraction: f32,
     pub max_previous_channels: usize,
-    /// Opt-in restriction of the standard previous-channel property set at
-    /// speed tier <= 1 (source effort 9/10). 4 (default) keeps all four
-    /// properties per previous channel (16..19), 2 keeps signed sample +
-    /// signed residual (17, 19), 1 keeps the signed residual only (19).
-    /// Set through `--source-prev-props`; only this branch consumes it.
+    /// Resolved property count per reference at speed tier <= 1.
+    /// 4 keeps all properties (16..19), 2 keeps signed sample and residual
+    /// (17, 19), and 1 keeps only the signed residual (19). Automatic E9
+    /// with two references selects 2. The raw policy defaults to 4.
     pub previous_property_subset: u8,
     pub num_extra_channels: usize,
     pub is_gray: bool,
@@ -312,13 +311,11 @@ impl SamplingPolicy {
         if source.speed_tier > 1 {
             properties.extend((0..previous_channels).map(|i| 16 + 4 * i + 3));
         } else {
-            // Compression-axis cost study: the full four-property set is the
-            // upstream default; a subset is opt-in through --source-prev-props.
+            // The scheduler resolves automatic and explicit choices before sampling.
             match source.previous_property_subset {
                 1 => properties.extend((0..previous_channels).map(|i| 16 + 4 * i + 3)),
-                2 => properties.extend(
-                    (0..previous_channels).flat_map(|i| [16 + 4 * i + 1, 16 + 4 * i + 3]),
-                ),
+                2 => properties
+                    .extend((0..previous_channels).flat_map(|i| [16 + 4 * i + 1, 16 + 4 * i + 3])),
                 _ => properties.extend(16..16 + 4 * previous_channels),
             }
         }

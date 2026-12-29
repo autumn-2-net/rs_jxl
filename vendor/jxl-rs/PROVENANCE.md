@@ -438,3 +438,18 @@ split. The original split is retained for symbol bounds. The generic reader keep
 the original modulo-32 extra-bit count and combines the three bit fields at
 their final positions. The parent `decoder_hybrid_uint` differential tests
 cover symbol boundaries, reader positions, truncation and invalid headers.
+
+## Modular reference rows and weighted lookups (2026-12-29)
+
+`jxl/src/frame/modular/decode/common.rs` and `decode/reference_row.rs`
+specialize the interior reference-property loop for strides of four and
+eight words. The clamped gradient now clamps the upper-left value between
+its neighbors before wrapping subtraction. The original first-row and
+first-column handling is retained. The parent `decoder_parallel_pixels`
+test compares signed 16- and 32-bit extrema and multiple reference counts
+against a wide integer implementation.
+
+`jxl/src/frame/modular/weighted_weights.rs` expands the shared exact lookup
+to 1,024 errors per header weight (64 KiB total). Larger errors and
+non-four-bit header weights still use the integer formula. The parent's
+`decoder_weight_lookup` differential tests cover the table and fallback.

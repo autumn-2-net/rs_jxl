@@ -13,13 +13,14 @@ const fn scalar_weight(error: u32, weight: u8) -> u32 {
     4 + ((weight as u32 * DIVLOOKUP[(error >> shift) as usize]) >> shift)
 }
 
-// Exact common-case values, initialized at compile time and shared (16 KiB).
-static SMALL_WEIGHTS: [[u32; 256]; 16] = {
-    let mut table = [[0; 256]; 16];
+// One channel reads at most four of the sixteen 4 KiB rows.
+const TABLE_SIZE: usize = 1024;
+static SMALL_WEIGHTS: [[u32; TABLE_SIZE]; 16] = {
+    let mut table = [[0; TABLE_SIZE]; 16];
     let mut weight = 0;
     while weight < 16 {
         let mut error = 0;
-        while error < 256 {
+        while error < TABLE_SIZE {
             table[weight][error] = scalar_weight(error as u32, weight as u8);
             error += 1;
         }
@@ -31,7 +32,7 @@ static SMALL_WEIGHTS: [[u32; 256]; 16] = {
 #[derive(Debug)]
 pub(super) struct WeightLookup {
     weights: [u8; 4],
-    rows: Option<[&'static [u32; 256]; 4]>,
+    rows: Option<[&'static [u32; TABLE_SIZE]; 4]>,
 }
 
 impl WeightLookup {
@@ -47,11 +48,12 @@ impl WeightLookup {
     #[inline(always)]
     pub(super) fn get(&self, errors: [u32; 4]) -> [u32; 4] {
         let [e0, e1, e2, e3] = errors;
-        if (e0 | e1 | e2 | e3) < 256
+        if (e0 | e1 | e2 | e3) < TABLE_SIZE as u32
             && let Some(rows) = &self.rows
         {
-            // The joint bound proves each narrowing exact.
-            return std::array::from_fn(|i| rows[i][usize::from(errors[i] as u8)]);
+            // The joint bound proves the mask is a no-op and gives the
+            // optimizer an explicit bound on every lookup.
+            return std::array::from_fn(|i| rows[i][errors[i] as usize & (TABLE_SIZE - 1)]);
         }
         std::array::from_fn(|i| scalar_weight(errors[i], self.weights[i]))
     }
@@ -85,7 +87,6 @@ mod tests {
 
     #[test]
     fn exhaustive_errors_below_1024_all_u8_weights() {
-        // Errors 256..1024 cover the scalar fallback, not additional lookup entries.
         for error in 0..1024 {
             for weight in 0..=u8::MAX {
                 check([error; 4], [weight; 4]);

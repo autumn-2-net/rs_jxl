@@ -196,8 +196,19 @@ fn hidden_rgba16_and_extra_plane_roundtrip_with_full_cost_accounting() {
     assert_eq!(&decoded.frames[0].pixels, image.pixels());
     assert_eq!(decoded.frames[0].extra_planes.last(), Some(&extra));
     assert_eq!(result.trials.len(), 7);
-    assert_eq!(result.trials[2].reused_from, Some(0));
-    assert_eq!(result.trials[2].seconds, 0.0);
+    // The automatic E9 baseline uses signed pairs. All full-property
+    // controls now represent different training inputs.
+    assert_eq!(
+        &result.trials[0]
+            .options
+            .modular
+            .sampling
+            .as_ref()
+            .unwrap()
+            .properties[16..],
+        &[17, 19, 21, 23]
+    );
+    assert!(result.trials[1..4].iter().all(|t| t.reused_from.is_none()));
     assert_eq!(
         result.trials[result.winner_trial].bytes,
         Some(result.encoded.len())

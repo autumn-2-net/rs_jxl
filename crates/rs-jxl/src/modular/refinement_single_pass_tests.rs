@@ -151,7 +151,7 @@ fn single_pass_local_cached_residuals_match_fresh_final_tree_tokens() {
         });
         options.refinement.receipt = Some(receipt.clone());
         let mut actual = BitWriter::new(1 << 20);
-        write_local(&tree, &planes, &wp, 0, &options, &mut actual).unwrap();
+        write_local(&tree, &planes, &wp, 0, &options, None, &mut actual).unwrap();
         let stats = receipt.snapshot();
         assert_eq!(stats.models, 1);
         assert_eq!(stats.offset_applied, 1);

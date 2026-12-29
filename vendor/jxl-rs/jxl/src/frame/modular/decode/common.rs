@@ -3,7 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use crate::frame::modular::predict::clamped_gradient;
+#[path = "reference_row.rs"]
+mod reference_row;
 use crate::frame::modular::tree::{NUM_NONREF_PROPERTIES, PROPERTIES_PER_PREVCHAN};
 use crate::frame::modular::{ModularChannel, ModularStorage};
 use crate::frame::quantizer::NUM_QUANT_TABLES;
@@ -114,25 +115,13 @@ fn precompute_channel_refs<T: crate::image::ImageDataType + Into<i32> + Copy>(
         dst0[1] = v0;
         dst0[2] = diff0.wrapping_abs();
         dst0[3] = diff0;
-        let mut vleft = v0 as i64;
-        let mut vtopleft = vtop0 as i64;
-        for ((&sample, &top_sample), ref_row) in ref_chan_row[1..]
-            .iter()
-            .zip(&ref_chan_prev[1..])
-            .zip(data[num_extra_props..].chunks_exact_mut(num_extra_props))
-        {
-            let v: i32 = sample.into();
-            let vtop: i32 = top_sample.into();
-            let vpredicted = clamped_gradient(vleft, vtop as i64, vtopleft);
-            let diff = (v as i64 - vpredicted) as i32;
-            let dst = &mut ref_row[offset..offset + 4];
-            dst[0] = v.wrapping_abs();
-            dst[1] = v;
-            dst[2] = diff.wrapping_abs();
-            dst[3] = diff;
-            vleft = v as i64;
-            vtopleft = vtop as i64;
-        }
+        reference_row::fill(
+            ref_chan_row,
+            ref_chan_prev,
+            &mut data[num_extra_props..],
+            offset,
+            num_extra_props,
+        );
     }
 }
 

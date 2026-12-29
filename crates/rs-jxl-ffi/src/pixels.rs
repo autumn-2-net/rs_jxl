@@ -193,14 +193,62 @@ pub fn image(spec: &ImageSpec, data: &[u8], strip_metadata: bool) -> Result<(Ima
     Ok((image.with_metadata(meta, planes).map_err(message)?, false))
 }
 
+/// Keep the allocation's original element type and alignment until the C
+/// result is freed. Only the borrowed view crosses the ABI as bytes.
+pub(crate) struct Output(PixelData);
+
+impl From<Vec<u8>> for Output {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(PixelData::U8(bytes))
+    }
+}
+
+fn native_bytes(pixels: &PixelData) -> &[u8] {
+    match pixels {
+        PixelData::U8(v) => v,
+        PixelData::U16(v) | PixelData::F16(v) => bytemuck::cast_slice(v),
+        PixelData::U32(v) => bytemuck::cast_slice(v),
+        PixelData::F32(v) => bytemuck::cast_slice(v),
+    }
+}
+
+impl Output {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        native_bytes(&self.0)
+    }
+
+    pub(crate) fn single_plane(
+        pixels: PixelData,
+        width: usize,
+        height: usize,
+        channels: usize,
+    ) -> Result<(Value, Self)> {
+        if cfg!(target_endian = "little") {
+            let (descriptor, _) = describe_plane(&pixels, 0, width, height, channels)?;
+            Ok((descriptor, Self(pixels)))
+        } else {
+            let mut packed = Vec::new();
+            let descriptor = append_owned(&mut packed, pixels, width, height, channels)?;
+            Ok((descriptor, packed.into()))
+        }
+    }
+}
+
 fn describe_plane(
-    (dtype, sample_bytes): (&str, usize),
-    samples: usize,
+    pixels: &PixelData,
     offset: usize,
     width: usize,
     height: usize,
     channels: usize,
 ) -> Result<(Value, usize)> {
+    let (dtype, sample_bytes) = match pixels {
+        PixelData::U8(_) => ("u8", 1),
+        PixelData::U16(_) => ("u16", 2),
+        PixelData::U32(_) => ("u32", 4),
+        PixelData::F16(_) => ("f16", 2),
+        PixelData::F32(_) => ("f32", 4),
+    };
+    let samples = pixels.len();
     if samples != sample_count(width, height, channels)? {
         return Err("output plane dimensions do not match storage".into());
     }
@@ -224,15 +272,12 @@ pub fn append_owned(
     height: usize,
     channels: usize,
 ) -> Result<Value> {
+    let (descriptor, length) = describe_plane(&pixels, data.len(), width, height, channels)?;
     match pixels {
-        PixelData::U8(bytes) if data.is_empty() => {
-            let (descriptor, _) =
-                describe_plane(("u8", 1), bytes.len(), 0, width, height, channels)?;
-            *data = bytes;
-            Ok(descriptor)
-        }
-        other => append(data, &other, width, height, channels),
+        PixelData::U8(bytes) if data.is_empty() => *data = bytes,
+        other => append_bytes(data, &other, length)?,
     }
+    Ok(descriptor)
 }
 
 pub fn append(
@@ -242,35 +287,31 @@ pub fn append(
     height: usize,
     channels: usize,
 ) -> Result<Value> {
-    let format = match pixels {
-        PixelData::U8(_) => ("u8", 1),
-        PixelData::U16(_) => ("u16", 2),
-        PixelData::U32(_) => ("u32", 4),
-        PixelData::F16(_) => ("f16", 2),
-        PixelData::F32(_) => ("f32", 4),
-    };
-    let (descriptor, length) =
-        describe_plane(format, pixels.len(), data.len(), width, height, channels)?;
+    let (descriptor, length) = describe_plane(pixels, data.len(), width, height, channels)?;
+    append_bytes(data, pixels, length)?;
+    Ok(descriptor)
+}
+
+fn append_bytes(data: &mut Vec<u8>, pixels: &PixelData, length: usize) -> Result<()> {
     data.try_reserve(length).map_err(message)?;
+    #[cfg(target_endian = "little")]
+    data.extend_from_slice(native_bytes(pixels));
+    #[cfg(target_endian = "big")]
     macro_rules! append_words {
         ($values:expr) => {{
-            // The wire format is little-endian. A byte view keeps every float
-            // bit intact and needs no aligned destination or numeric conversion.
-            #[cfg(target_endian = "little")]
-            data.extend_from_slice(bytemuck::cast_slice($values));
-            #[cfg(target_endian = "big")]
             for n in $values {
                 data.extend_from_slice(&n.to_le_bytes());
             }
         }};
     }
+    #[cfg(target_endian = "big")]
     match pixels {
         PixelData::U8(v) => data.extend_from_slice(v),
         PixelData::U16(v) | PixelData::F16(v) => append_words!(v),
         PixelData::U32(v) => append_words!(v),
         PixelData::F32(v) => append_words!(v),
     }
-    Ok(descriptor)
+    Ok(())
 }
 
 pub fn extra_metadata(info: &ExtraChannelInfo, index: usize) -> Value {
@@ -409,7 +450,19 @@ mod tests {
             assert_eq!(descriptor["length"], bytes.len());
             expected.extend_from_slice(&bytes);
             assert_eq!(packed, expected);
+
+            let count = pixels.len();
+            let original = native_bytes(&pixels).as_ptr();
+            let (single, output) = Output::single_plane(pixels, count, 1, 1).unwrap();
+            assert_eq!(single["offset"], 0);
+            assert_eq!(single["dtype"], descriptor["dtype"]);
+            assert_eq!(single["length"], bytes.len());
+            assert_eq!(output.as_bytes(), bytes);
+            if cfg!(target_endian = "little") {
+                assert_eq!(original, output.as_bytes().as_ptr());
+            }
         }
+        assert!(Output::single_plane(PixelData::U16(vec![1, 2]), 1, 1, 1).is_err());
         let before = packed.clone();
         assert!(append(&mut packed, &PixelData::U16(vec![1, 2]), 1, 1, 1).is_err());
         assert_eq!(packed, before);

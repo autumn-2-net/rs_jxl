@@ -12,6 +12,50 @@ use rs_jxl::modular::predictor::Predictor;
 use rs_jxl::multiframe::{self, Reference};
 use rs_jxl::{EncodeOptions, Image, ModularOptions, PixelData, PixelLayout, encode, encode_frames};
 
+#[path = "../../../vendor/jxl-rs/jxl/src/frame/modular/decode/reference_row.rs"]
+mod reference_row;
+
+#[test]
+fn reference_rows_match_wide_gradient_and_preserve_other_properties() {
+    fn check<T: Into<i32> + Copy>(values: &[T]) {
+        let mut row = Vec::new();
+        let mut top = Vec::new();
+        for &l in values {
+            for &n in values {
+                for &nw in values {
+                    row.extend([l, n]);
+                    top.extend([nw, n]);
+                }
+            }
+        }
+        for stride in [4, 8, 12, 20] {
+            for offset in (0..stride).step_by(4) {
+                let mut actual = vec![1234; (row.len() - 1) * stride];
+                let mut expected = actual.clone();
+                for x in 1..row.len() {
+                    let l = i64::from(row[x - 1].into());
+                    let n = i64::from(top[x].into());
+                    let nw = i64::from(top[x - 1].into());
+                    let prediction = (l + n - nw).clamp(l.min(n), l.max(n));
+                    let sample: i32 = row[x].into();
+                    let error = (i64::from(sample) - prediction) as i32;
+                    let begin = (x - 1) * stride + offset;
+                    expected[begin..begin + 4].copy_from_slice(&[
+                        sample.wrapping_abs(),
+                        sample,
+                        error.wrapping_abs(),
+                        error,
+                    ]);
+                }
+                reference_row::fill(&row, &top, &mut actual, offset, stride);
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+    check(&[i16::MIN, -1, 0, 1, i16::MAX]);
+    check(&[i32::MIN, -7, -1, 0, 1, 33, i32::MAX]);
+}
+
 const WIDTH: u32 = 131;
 const HEIGHT: u32 = 133;
 

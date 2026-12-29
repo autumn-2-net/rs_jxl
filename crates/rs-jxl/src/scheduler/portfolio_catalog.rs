@@ -447,7 +447,11 @@ mod tests {
             actual.modular.source_ma_scoring.description,
             DescriptionCost::Half
         );
-        assert_eq!(actual.modular.previous_channels, 1);
+        assert_eq!(actual.modular.previous_channels, 2);
+        assert_eq!(
+            &actual.modular.sampling.unwrap().properties[16..],
+            &[17, 19, 21, 23]
+        );
     }
 
     #[test]
