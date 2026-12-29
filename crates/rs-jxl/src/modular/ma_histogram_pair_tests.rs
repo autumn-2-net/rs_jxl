@@ -39,7 +39,7 @@ fn fresh_pair_matches_scalar_with_full_width_extra_counts() {
                 bounds,
                 [&mut a[1..bins * sa + 1], &mut b[1..bins * sb + 1]],
                 [&mut ea[1..bins + 1], &mut eb[1..bins + 1]],
-                contiguous_range(indices),
+                ContiguousPair::new(indices).as_ref(),
             );
             for (token, stride, counts, extra) in [
                 (tokens[0], sa, &mut expected_a, &mut expected_ea),
@@ -65,7 +65,7 @@ fn fresh_pair_matches_scalar_with_full_width_extra_counts() {
     }
     for bins in [1, 17, 513] {
         for records in [0, 1, 511, 512, 1025] {
-            for mode in 0..4 {
+            for mode in 0..5 {
                 let samples = TreeSamples {
                     properties: Vec::new(),
                     thresholds: Vec::new(),
@@ -86,7 +86,10 @@ fn fresh_pair_matches_scalar_with_full_width_extra_counts() {
                             (0..records)
                                 .map(|i| ResidualToken {
                                     token: ((i * 31 + p * 17) % 256) as u8,
-                                    nbits: if mode == 3 {
+                                    nbits: if mode == 4 {
+                                        let token = ((i * 31 + p * 17) % 256) as u8;
+                                        if token < 16 { 0 } else { 1 + (token - 16) / 8 }
+                                    } else if mode == 3 {
                                         // Exactly u32::MAX in each half for 512+ records.
                                         if i < 257 {
                                             255
@@ -117,6 +120,26 @@ fn fresh_pair_matches_scalar_with_full_width_extra_counts() {
                 let filtered: Vec<_> = indices.into_iter().filter(|i| i % 7 != 0).collect();
                 check(&samples, &filtered, &values, bins);
             }
+        }
+    }
+}
+
+#[test]
+fn derived_extra_bits_include_partial_token_groups() {
+    for stride in 1..=264 {
+        let counts: Vec<u32> = (0..3 * stride).map(|i| (i * 47 % 2053) as u32).collect();
+        let mut actual = [0; 3];
+        extra_from_counts(&counts, stride, &mut actual);
+        for (row, bits) in counts.chunks_exact(stride).zip(actual) {
+            let expected: u64 = row
+                .iter()
+                .enumerate()
+                .map(|(token, &count)| {
+                    let nbits = if token < 16 { 0 } else { 1 + (token - 16) / 8 };
+                    u64::from(count) * nbits as u64
+                })
+                .sum();
+            assert_eq!(bits, expected);
         }
     }
 }

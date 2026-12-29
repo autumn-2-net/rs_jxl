@@ -214,7 +214,7 @@ pub struct WeightedPredictorState<'a> {
     // Note: we store errors in positions [1..=xsize], and error[0] == 0.
     // (this is not a safety invariant)
     error: &'a mut [i32],
-    w: [u8; 4],
+    weights: weighted_weights::WeightLookup,
     p1c: u8,
     p2c: u8,
     p3c: [u8; 5],
@@ -253,12 +253,12 @@ impl<'a> WeightedPredictorState<'a> {
             error: &mut scratch.error[..num_errors],
             // These casts are lossless because w fits in 4 bits and p fits in 5 by
             // bitstream constraints.
-            w: [
+            weights: weighted_weights::WeightLookup::new([
                 wp_header.w0 as u8,
                 wp_header.w1 as u8,
                 wp_header.w2 as u8,
                 wp_header.w3 as u8,
-            ],
+            ]),
             p1c: wp_header.p1c as u8,
             p2c: wp_header.p2c as u8,
             p3c: [
@@ -395,11 +395,10 @@ impl<'a> WeightedPredictorState<'a> {
         // twelve scalar loads and eight scalar adds.
         let [err0, err1, err2, err3] = jxl_simd::wp::sum3(err_n, err_ne, err_nw);
 
-        let [w0, w1, w2, w3] = weighted_weights::weights(
+        let [w0, w1, w2, w3] = self.weights.get(
             // The lanes are kept as i32 so they can feed a 4-wide i32 vector; the
             // weight lookup still consumes the unsigned view (values are non-negative).
             [err0 as u32, err1 as u32, err2 as u32, err3 as u32],
-            self.w,
         );
         // u8 * DIVLOOKUP[i] + 4 never overflows, so all weights are >= 4.
         debug_assert!(w0 >= 4);

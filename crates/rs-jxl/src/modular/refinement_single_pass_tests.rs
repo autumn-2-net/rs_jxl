@@ -1,6 +1,55 @@
 use super::*;
 use crate::modular::{group::Channel, predictor::Predictor, tree::Node};
 
+#[test]
+fn only_complete_single_pass_groups_relax_the_streaming_uint_policy() {
+    let mut options = encode::ModularOptions::default();
+    options.entropy_options.streaming_mode = true;
+    let streaming = options.entropy_options;
+    assert_eq!(model_options(&options, 1), streaming);
+    options.refinement.offsets = Some(OffsetOptions {
+        mode: OffsetMode::DistributionSinglePass,
+        ..Default::default()
+    });
+    assert_eq!(
+        model_options(&options, 1),
+        EntropyOptions {
+            streaming_mode: false,
+            ..streaming
+        }
+    );
+    assert_eq!(model_options(&options, 2), streaming);
+    assert_eq!(options.entropy_options, streaming);
+    for preserved in [
+        EntropyOptions {
+            add_missing_symbols: true,
+            ..streaming
+        },
+        EntropyOptions {
+            add_fixed_histograms: true,
+            ..streaming
+        },
+        EntropyOptions {
+            max_histograms: 0,
+            ..streaming
+        },
+        EntropyOptions {
+            uint_config: UintConfigStrategy::Fast,
+            ..streaming
+        },
+        EntropyOptions {
+            uint_config: UintConfigStrategy::Fixed(Default::default()),
+            ..streaming
+        },
+    ] {
+        options.entropy_options = preserved;
+        assert_eq!(model_options(&options, 1), preserved);
+    }
+    options.entropy_options = streaming;
+    options.source_ma_defaults = false;
+    assert_eq!(model_options(&options, 1), streaming);
+}
+
 fn fixture(value: i32) -> (Tree, [Channel; 1]) {
     (
         Tree::new(vec![Node::Leaf {

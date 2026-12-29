@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use super::{encode, training, tree::Tree, weighted};
 use crate::bit_writer::BitWriter;
+use crate::entropy::options::{EntropyOptions, UintConfigStrategy};
 use crate::entropy::stream::{Coding, Model, Token};
 use crate::{Error, Result};
 
@@ -169,6 +170,25 @@ pub(super) fn single_pass(options: &encode::ModularOptions) -> bool {
 #[path = "refinement_single_pass.rs"]
 mod direct;
 
+fn model_options(options: &encode::ModularOptions, streams: usize) -> EntropyOptions {
+    let mut entropy = options.entropy_options;
+    // E9's single-pass local group already owns the complete token stream.
+    // It can select HybridUint per histogram without reserving a fixed mapping
+    // for future appends. Keep shared models and streaming table reuse intact.
+    if streams == 1
+        && options.source_ma_defaults
+        && single_pass(options)
+        && entropy.streaming_mode
+        && entropy.uint_config == UintConfigStrategy::Best
+        && entropy.max_histograms != 0
+        && !entropy.add_missing_symbols
+        && !entropy.add_fixed_histograms
+    {
+        entropy.streaming_mode = false;
+    }
+    entropy
+}
+
 pub(super) fn choose<T>(
     raw_cache: Option<&LiteralCache>,
     tree: &Tree,
@@ -210,7 +230,7 @@ pub(super) fn choose<T>(
             tree.leaves() + usize::from(lz77),
             lz77,
             options.entropy,
-            &options.entropy_options,
+            &model_options(options, streams.len()),
         )?;
         stats.model_seconds += start.elapsed().as_secs_f64();
         let offset_configs = if origin == Origin::Original

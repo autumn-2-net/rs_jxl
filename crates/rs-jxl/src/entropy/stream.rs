@@ -220,12 +220,7 @@ fn raw_histograms(
             .ok_or(Error::Limit("entropy token count"))
     })?;
     let mut counts;
-    if !lz77
-        && contexts <= 256
-        && token_count >= 4096
-        && config == HybridUintConfig::default()
-        && (options.streaming_mode || matches!(options.uint_config, UintConfigStrategy::Fixed(_)))
-    {
+    if !lz77 && contexts <= 256 && token_count >= 4096 && config == HybridUintConfig::default() {
         counts = literal420_histograms(streams, contexts)?;
     } else {
         counts = vec![Vec::new(); contexts];

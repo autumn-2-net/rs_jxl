@@ -19,6 +19,56 @@ pub(super) fn contiguous_range(indices: &[usize]) -> Option<std::ops::Range<usiz
     indices.iter().copied().eq(range.clone()).then_some(range)
 }
 
+/// A physically contiguous node with two predictors. Properties share the proof
+/// that the residuals have the normal HybridUint(4, 1, 2) bit counts. Defer it
+/// until a fresh, sufficiently dense histogram actually needs it.
+pub(super) struct ContiguousPair {
+    pub(super) range: std::ops::Range<usize>,
+    canonical: std::sync::OnceLock<bool>,
+}
+
+impl ContiguousPair {
+    pub(super) fn new(indices: &[usize]) -> Option<Self> {
+        Some(Self {
+            range: contiguous_range(indices)?,
+            canonical: std::sync::OnceLock::new(),
+        })
+    }
+
+    pub(super) fn derive_extra(
+        &self,
+        cells: usize,
+        a: &[ResidualToken],
+        b: &[ResidualToken],
+    ) -> bool {
+        // Amortize the final dense walk over both count matrices.
+        self.range.len() >= cells
+            && *self.canonical.get_or_init(|| {
+                [a, b].iter().all(|column| {
+                    column[self.range.clone()].iter().fold(0u8, |mismatch, r| {
+                        mismatch | (r.nbits ^ (r.token >> 3).saturating_sub(1))
+                    }) == 0
+                })
+            })
+    }
+}
+
+/// Tokens 0..16 have zero extra bits. Each following group of eight adds one
+/// bit to its per-occurrence cost. Padded symbols have zero occurrences.
+pub(super) fn extra_from_counts(counts: &[u32], stride: usize, extra: &mut [u64]) {
+    if stride <= 16 {
+        return;
+    }
+    for (row, bits) in counts.chunks_exact(stride).zip(extra) {
+        let (groups, tail) = row[16..].as_chunks::<8>();
+        let mut sum = 0u64;
+        for (i, group) in groups.iter().enumerate() {
+            sum += (i + 1) as u64 * u64::from(group.iter().sum::<u32>());
+        }
+        *bits = sum + (groups.len() + 1) as u64 * u64::from(tail.iter().sum::<u32>());
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DenseHistogram {
     #[default]
@@ -170,7 +220,7 @@ pub(super) fn collect_fresh_pair<T: PropertyValue>(
     extra_bounds: [u64; 2],
     counts: [&mut [u32]; 2],
     extra: [&mut [u64]; 2],
-    contiguous: Option<std::ops::Range<usize>>,
+    contiguous: Option<&ContiguousPair>,
 ) {
     let [counts_a, counts_b] = counts;
     let [extra_a, extra_b] = extra;
@@ -178,13 +228,24 @@ pub(super) fn collect_fresh_pair<T: PropertyValue>(
     let [stride_a, stride_b] = strides;
     debug_assert!(extra_a.iter().chain(extra_b.iter()).all(|&v| v == 0));
     if indices.len() >= 512 && extra_bounds.iter().all(|&n| n <= u64::from(u32::MAX)) {
-        if let Some(range) = contiguous {
+        if let Some(pair) = contiguous {
+            let range = pair.range.clone();
             debug_assert!(indices.iter().copied().eq(range.clone()));
             let rows = values[range.clone()]
                 .iter()
                 .zip(&samples.counts[range.clone()])
                 .zip(&tokens_a[range.clone()])
                 .zip(&tokens_b[range]);
+            if pair.derive_extra(counts_a.len() + counts_b.len(), tokens_a, tokens_b) {
+                for (((&value, &weight), &a), &b) in rows {
+                    let bin = value.index();
+                    counts_a[bin * stride_a + usize::from(a.token)] += u32::from(weight);
+                    counts_b[bin * stride_b + usize::from(b.token)] += u32::from(weight);
+                }
+                extra_from_counts(counts_a, stride_a, extra_a);
+                extra_from_counts(counts_b, stride_b, extra_b);
+                return;
+            }
             for (((&value, &weight), &a), &b) in rows {
                 let bin = value.index();
                 let weight = u64::from(weight);

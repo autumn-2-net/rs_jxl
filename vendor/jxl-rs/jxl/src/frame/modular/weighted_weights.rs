@@ -28,30 +28,38 @@ static SMALL_WEIGHTS: [[u32; 256]; 16] = {
     table
 };
 
-#[inline(always)]
-pub(super) fn weights(errors: [u32; 4], weights: [u8; 4]) -> [u32; 4] {
-    let [e0, e1, e2, e3] = errors;
-    let [w0, w1, w2, w3] = weights;
-    if (e0 | e1 | e2 | e3) < 256 && (w0 | w1 | w2 | w3) < 16 {
-        [
-            SMALL_WEIGHTS[w0 as usize][e0 as usize],
-            SMALL_WEIGHTS[w1 as usize][e1 as usize],
-            SMALL_WEIGHTS[w2 as usize][e2 as usize],
-            SMALL_WEIGHTS[w3 as usize][e3 as usize],
-        ]
-    } else {
-        [
-            scalar_weight(e0, w0),
-            scalar_weight(e1, w1),
-            scalar_weight(e2, w2),
-            scalar_weight(e3, w3),
-        ]
+#[derive(Debug)]
+pub(super) struct WeightLookup {
+    weights: [u8; 4],
+    rows: Option<[&'static [u32; 256]; 4]>,
+}
+
+impl WeightLookup {
+    pub(super) fn new(weights: [u8; 4]) -> Self {
+        // The same four header weights apply to every pixel in this channel.
+        let rows = weights
+            .iter()
+            .all(|&w| w < 16)
+            .then(|| weights.map(|w| &SMALL_WEIGHTS[usize::from(w)]));
+        Self { weights, rows }
+    }
+
+    #[inline(always)]
+    pub(super) fn get(&self, errors: [u32; 4]) -> [u32; 4] {
+        let [e0, e1, e2, e3] = errors;
+        if (e0 | e1 | e2 | e3) < 256
+            && let Some(rows) = &self.rows
+        {
+            // The joint bound proves each narrowing exact.
+            return std::array::from_fn(|i| rows[i][usize::from(errors[i] as u8)]);
+        }
+        std::array::from_fn(|i| scalar_weight(errors[i], self.weights[i]))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::weights;
+    use super::WeightLookup;
 
     fn reference_weight(error: u32, weight: u8) -> u32 {
         // Independent shift selection and reciprocal calculation. Preserve the
@@ -69,7 +77,7 @@ mod tests {
         let expected: [u32; 4] =
             std::array::from_fn(|i| reference_weight(errors[i], input_weights[i]));
         assert_eq!(
-            weights(errors, input_weights),
+            WeightLookup::new(input_weights).get(errors),
             expected,
             "errors={errors:?}, weights={input_weights:?}"
         );

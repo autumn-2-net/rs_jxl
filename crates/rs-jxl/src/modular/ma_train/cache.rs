@@ -240,7 +240,7 @@ impl PropertyHistogram {
                     weights,
                     first,
                     second,
-                    plan.contiguous.clone(),
+                    plan.contiguous.as_ref(),
                 ) {
                     for &i in indices {
                         let bin = values[i].index();

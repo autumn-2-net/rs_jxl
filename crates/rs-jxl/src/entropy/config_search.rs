@@ -20,7 +20,8 @@
 //! Adaptive histograms with at least 4096 values use enc_uint_histogram.h's
 //! refining (12,2,5) bins when every candidate is supported. This exact-work
 //! optimization is active without the source's experimental environment gate.
-//! It does not sample, prune configurations, or change candidate tie order.
+//! It does not sample or change candidate tie order. Equivalent direct
+//! mappings with no cheaper signaling can skip redundant normalization.
 //! Extra-bit sums retain Rust's u64 arithmetic rather than the source's u32
 //! wraparound above 2^32 bits, identically to the unweighted Rust path.
 //! The older choose_configs entry points retain their fixed-log-8 cost policy.
@@ -509,8 +510,7 @@ fn source_candidate_with_counts(
     let (_, length) = super::simd::condition(&counts[..maximum + 1]).ok_or(Error::Limit(
         "config search histogram weight exceeds i32::MAX",
     ))?;
-    let histogram =
-        NormalizedHistogram::compute(&counts[..length.max(1)], AnsHistogramStrategy::Fast)?;
+    let mut cost = super::ans_histogram::fast_population_cost(&counts[..length.max(1)])?;
     let ceil_log = |n: u32| {
         if n <= 1 {
             0
@@ -518,7 +518,6 @@ fn source_candidate_with_counts(
             u32::BITS - (n - 1).leading_zeros()
         }
     };
-    let mut cost = histogram.cost;
     cost += extra_bits as f32;
     cost += ceil_log(config.split_exponent() + 1) as f32;
     cost += ceil_log(config.split_exponent() - config.msb_in_token() + 1) as f32;
@@ -959,16 +958,34 @@ fn search_histogram(
     let mut best_cost = f32::MAX;
     let mut counts = vec![0; 256];
     let mut best_counts = vec![0; 256];
+    let mut direct: Option<HybridUintConfig> = None;
     for &cfg in candidates {
-        if let Some(cost) = source_candidate_with_counts(
+        // With every value below the split, the tokens are the input values
+        // and there are no extra bits. Both signaling terms are monotone in
+        // their respective arguments. Earlier candidates win exact ties.
+        if maximum < cfg.split_token()
+            && let Some(prev) = direct
+            && prev.split_exponent() <= cfg.split_exponent()
+            && prev.split_exponent() - prev.msb_in_token()
+                <= cfg.split_exponent() - cfg.msb_in_token()
+        {
+            continue;
+        }
+        let Some(cost) = source_candidate_with_counts(
             &data,
             maximum,
             cfg,
             alphabet_size,
             literal_limit,
             &mut counts,
-        )? && cost < best_cost
-        {
+        )?
+        else {
+            continue;
+        };
+        if maximum < cfg.split_token() {
+            direct = Some(cfg);
+        }
+        if cost < best_cost {
             best = Some(cfg);
             best_cost = cost;
             // Source swaps the winning histogram. Recycle the two allocations
@@ -1049,6 +1066,29 @@ fn finish_config_plan(
 mod tests {
     use super::super::ans::AnsCode;
     use super::*;
+
+    #[test]
+    fn direct_mappings_keep_the_first_minimum_in_candidate_order() {
+        for maximum in [0, 1, 3, 7, 8, 15, 16, 31, 32, 63, 64, 127, 223, 255] {
+            let values: Vec<_> = (0..=maximum).collect();
+            for limit in [224, 256] {
+                let mut expected = None;
+                let mut best = f32::MAX;
+                for cfg in BEST_CONFIGS {
+                    if let Some(cost) =
+                        source_candidate_cost(&values, maximum, cfg, 256, limit).unwrap()
+                        && cost < best
+                    {
+                        expected = Some(cfg);
+                        best = cost;
+                    }
+                }
+                let chosen =
+                    search_histogram(&values, maximum, &BEST_CONFIGS, 256, limit, false).unwrap();
+                assert_eq!(Some(chosen.config), expected);
+            }
+        }
+    }
 
     #[test]
     fn adaptive_winners_reuse_exact_counts_with_shared_contexts_and_lengths() {

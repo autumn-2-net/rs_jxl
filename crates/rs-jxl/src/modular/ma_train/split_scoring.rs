@@ -65,7 +65,7 @@ pub(super) fn predictor_penalty(predictor: Predictor, parent: Predictor, thresho
 /// belongs to one node, not to retained worker scratch or an inherited cache.
 pub(super) struct PredictorPlan {
     // Indices are local to the current Samples view, including subtree loans.
-    pub(super) contiguous: Option<std::ops::Range<usize>>,
+    pub(super) contiguous: Option<super::ma_histograms::ContiguousPair>,
     pub(super) parent_predictor: usize,
     pub(super) representative: [usize; 14],
     pub(super) penalty: [f32; 14],
@@ -96,7 +96,7 @@ impl PredictorPlan {
         let predictors = parents.len();
         let mut plan = Self::identity(predictors);
         if predictors == 2 {
-            plan.contiguous = super::ma_histograms::contiguous_range(indices);
+            plan.contiguous = super::ma_histograms::ContiguousPair::new(indices);
         }
         plan.parent_predictor = parent_predictor;
         plan.active_count = 0;
@@ -501,7 +501,7 @@ pub(super) fn evaluate_property_values<T: PropertyValue>(
                                 [parent.extra_bits, parents[predictor + 1].extra_bits],
                                 [&mut scratch.increase, &mut scratch.paired_increase],
                                 [&mut scratch.extra, &mut scratch.paired_extra],
-                                plan.contiguous.clone(),
+                                plan.contiguous.as_ref(),
                             );
                         }
                         drop(_pair_fill_scope);

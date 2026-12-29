@@ -61,7 +61,7 @@ fn check<T: PropertyValue>(
         &mut weights,
         &mut a,
         &mut b,
-        super::super::super::ma_histograms::contiguous_range(indices),
+        ContiguousPair::new(indices).as_ref(),
     );
     assert_eq!(accepted, usize::BITS >= 64 && indices.len() >= 512);
     if !accepted {
@@ -91,6 +91,20 @@ fn check<T: PropertyValue>(
 
 #[test]
 fn fused_packed_pairs_match_wide_independent_counters() {
+    let (mut canonical, values) = samples(2048, 3, 0);
+    for token in canonical.residuals.iter_mut().flatten() {
+        token.nbits = if token.token < 16 {
+            0
+        } else {
+            1 + (token.token - 16) / 8
+        };
+    }
+    let indices: Vec<_> = (7..2048).collect();
+    check(&canonical, &values, &indices, 3);
+    // The final record alone invalidates the proof for the entire node.
+    canonical.residuals[1][2047].nbits ^= 1;
+    check(&canonical, &values, &indices, 3);
+
     for bins in [1, 17, 256, 513] {
         for records in [0, 1, 511, 512, 1025] {
             for pattern in 0..3 {

@@ -416,3 +416,13 @@ finalizes an all-Replace layer over empty reference slots by copying its
 visible intersection into zero-initialized canvas planes. Each plane replaces
 its layer buffer as soon as the copy finishes. Populated references and other
 blend modes continue through the standard extension and blending stages.
+
+## Cached weighted predictor rows (2026-12-29)
+
+`jxl/src/frame/modular/predict.rs` and `weighted_weights.rs` select the four
+small-error lookup rows once per weighted predictor state, following the
+parent Rust encoder's `modular/weighted.rs`. A joint range check allows
+byte-sized indices for table reads. Larger errors and weights outside the
+four-bit header range use the original integer formula. The parent
+`decoder_weight_lookup` target exercises the lookup against its independent
+reciprocal calculation.

@@ -13,7 +13,8 @@
 //! Best refinement strengthens enc_cluster_bound.h's 16-bin entropy bound with
 //! the within-bin conditional entropy of both inputs. Concavity preserves a
 //! lower bound while retaining information lost by coarsening. The source
-//! rounding margin remains; surviving pairs use the exact population cost.
+//! rounding margin also applies to the second, full-alphabet entropy bound.
+//! Surviving pairs use the exact population cost.
 //!
 //! Preexisting coding centers use the source KL divergence, remain immutable,
 //! and retain their indices during incremental clustering/refit. Seed distances
@@ -495,6 +496,45 @@ impl RefinementSketch {
             self.conditional_entropy + other.conditional_entropy,
         )
     }
+
+    fn excludes_merge(&self, other: &Self, a: &Histogram, b: &Histogram) -> bool {
+        let separate = f64::from(a.entropy) + f64::from(b.entropy);
+        self.lower_bound(other) >= separate
+            || (a.counts.len().max(b.counts.len()) <= ANS_MAX_ALPHABET
+                && a.total + b.total <= i32::MAX as u64
+                && merged_entropy_bound(a, b) >= separate)
+    }
+}
+
+// The sketch groups adjacent symbols. Two distributions concentrated on
+// different symbols in the same bucket can still look identical to it.
+// Before normalizing the surviving pairs, recover their full Shannon bound.
+fn merged_entropy_bound(a: &Histogram, b: &Histogram) -> f64 {
+    static TERMS: std::sync::OnceLock<[f64; 4096]> = std::sync::OnceLock::new();
+    let terms = TERMS.get_or_init(|| {
+        std::array::from_fn(|n| {
+            if n == 0 {
+                0.0
+            } else {
+                n as f64 * (n as f64).log2()
+            }
+        })
+    });
+    let term = |n: u64| {
+        terms.get(n as usize).copied().unwrap_or_else(|| {
+            let n = n as f64;
+            n * n.log2()
+        })
+    };
+    let (long, short) = if a.counts.len() >= b.counts.len() {
+        (&a.counts, &b.counts)
+    } else {
+        (&b.counts, &a.counts)
+    };
+    let total = a.total + b.total;
+    let overlap: f64 = long.iter().zip(short).map(|(&x, &y)| term(x + y)).sum();
+    let tail: f64 = long[short.len()..].iter().copied().map(term).sum();
+    (term(total) - overlap - tail - 1.0 - total as f64 * 0.0001).max(0.0)
 }
 
 fn merge_lower_bound(a: &EntropySketch, b: &EntropySketch) -> f64 {
@@ -574,8 +614,7 @@ fn refine_with_workers(
         let mut bounded = 0;
         for second in first + 1..histograms.len() {
             if sketches.as_ref().is_some_and(|s| {
-                s[first].lower_bound(&s[second])
-                    >= f64::from(histograms[first].entropy) + f64::from(histograms[second].entropy)
+                s[first].excludes_merge(&s[second], &histograms[first], &histograms[second])
             }) {
                 bounded += 1;
                 continue;
@@ -639,10 +678,10 @@ fn refine_with_workers(
             .filter(|&j| j != first && versions[j] != 0)
             .collect();
         let update = |j: usize| -> Result<(Option<Pair>, usize)> {
-            if sketches.as_ref().is_some_and(|s| {
-                s[first].lower_bound(&s[j])
-                    >= f64::from(histograms[first].entropy) + f64::from(histograms[j].entropy)
-            }) {
+            if sketches
+                .as_ref()
+                .is_some_and(|s| s[first].excludes_merge(&s[j], &histograms[first], &histograms[j]))
+            {
                 return Ok((None, 1));
             }
             Ok((
@@ -1724,6 +1763,23 @@ mod tests {
     }
 
     #[test]
+    fn full_bound_separates_disjoint_symbols_in_the_same_bucket() {
+        let mut left = vec![0; 33];
+        left[32] = 4095;
+        let mut right = vec![0; 64];
+        right[63] = 4096;
+        let mut a = Histogram::new(&left).unwrap();
+        let mut b = Histogram::new(&right).unwrap();
+        a.entropy = a.population_cost().unwrap();
+        b.entropy = b.population_cost().unwrap();
+        let sa = RefinementSketch::new(&a.counts);
+        let sb = RefinementSketch::new(&b.counts);
+        assert_eq!(sa.lower_bound(&sb), 0.0);
+        assert!(sa.excludes_merge(&sb, &a, &b));
+        assert!(merged_entropy_bound(&a, &b) <= f64::from(pair_population_cost(&a, &b).unwrap()));
+    }
+
+    #[test]
     fn conditional_bound_is_below_entropy_and_population_cost() {
         let mut state = 0x8712_93ab_52d4_a791u64;
         let mut next = || {
@@ -1769,6 +1825,12 @@ mod tests {
                         .map(|&n| n as f64 * (total / n as f64).log2())
                         .sum();
                     let bound = sa.lower_bound(&sb);
+                    let full = merged_entropy_bound(
+                        &Histogram::new(&a).unwrap(),
+                        &Histogram::new(&b).unwrap(),
+                    );
+                    assert!(full <= entropy + 1e-6);
+                    assert!(full <= f64::from(fast_population_cost(&sum).unwrap()));
                     assert!(bound >= merge_lower_bound(&sa.buckets, &sb.buckets));
                     assert!(
                         bound <= entropy + 1e-6,
