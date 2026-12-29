@@ -18,7 +18,7 @@ fn image(width: u32, height: u32, layout: PixelLayout) -> Image {
 }
 
 #[test]
-fn ordinary_e9_enables_all_three_tools_without_patch_or_search() {
+fn ordinary_e9_and_e10_enable_all_three_tools_without_patch_or_search() {
     for layout in [
         PixelLayout::Gray,
         PixelLayout::GrayAlpha,
@@ -29,7 +29,7 @@ fn ordinary_e9_enables_all_three_tools_without_patch_or_search() {
         for effort in 1..=11 {
             let params = CandidateParams::default().backend(effort).unwrap();
             let projected = project_native(&params, &image, &EncodeOptions::default()).unwrap();
-            let expected = usize::from(effort == 9).min(layout.channels() - 1);
+            let expected = usize::from(matches!(effort, 9 | 10)).min(layout.channels() - 1);
             assert_eq!(projected.training.previous_channels, expected);
             let options = projected.exact_options().unwrap();
             assert_eq!(options.modular.previous_channels, expected);
@@ -40,7 +40,7 @@ fn ordinary_e9_enables_all_three_tools_without_patch_or_search() {
             if let Some(lz) = &options.modular.source_lz77 {
                 assert_eq!(
                     lz.quick,
-                    if effort == 9 {
+                    if matches!(effort, 9 | 10) {
                         SourceQuickMode::Sparse
                     } else {
                         SourceQuickMode::Off
@@ -48,7 +48,7 @@ fn ordinary_e9_enables_all_three_tools_without_patch_or_search() {
                 );
             }
             let tools = options.modular.palette_policy.unwrap().tools;
-            let expected = if (7..=9).contains(&effort) {
+            let expected = if (7..=10).contains(&effort) {
                 (PaletteOrder::ScreenedRuns, PaletteMapping::Flat)
             } else {
                 (PaletteOrder::Default, PaletteMapping::Tree)
@@ -56,6 +56,59 @@ fn ordinary_e9_enables_all_three_tools_without_patch_or_search() {
             assert_eq!((tools.order, tools.mapping), expected);
         }
     }
+}
+
+#[test]
+fn e10_auto_distributes_large_wide_frames_and_respects_overrides() {
+    let wide = Image::new(
+        2049,
+        256,
+        PixelLayout::Gray,
+        PixelData::U16(vec![0; 2049 * 256]),
+    )
+    .unwrap();
+    let small = image(2049, 256, PixelLayout::Gray);
+    let mut params = CandidateParams::default().backend(10).unwrap();
+    let mut base = EncodeOptions {
+        threads: 4,
+        ..Default::default()
+    };
+    let project = |params: &CandidateParams, image: &Image, base: &EncodeOptions| {
+        project_native(params, image, base)
+            .unwrap()
+            .exact_options()
+            .unwrap()
+            .modular
+    };
+    let local = project(&params, &wide, &base);
+    assert!(local.entropy_options.streaming_mode);
+    assert!(local.palette_policy.unwrap().groupwise);
+    assert_eq!(local.predictor, Predictor::Variable);
+    assert!(local.source_gather.is_none());
+    let shared = project(&params, &small, &base);
+    assert!(!shared.entropy_options.streaming_mode);
+    assert!(shared.parallel_weighted && shared.source_ma_parallel.subtrees);
+    assert_eq!(shared.source_gather.unwrap().workers, 4);
+    base.modular.source_tool_defaults = false;
+    assert!(
+        !project(&params, &wide, &base)
+            .entropy_options
+            .streaming_mode
+    );
+    base.modular.source_tool_defaults = true;
+    params.buffering = SourceBuffering::FullFrame;
+    assert!(
+        !project(&params, &wide, &base)
+            .entropy_options
+            .streaming_mode
+    );
+    params.buffering = SourceBuffering::Auto;
+    params.patches = Override::On;
+    assert!(
+        !project(&params, &wide, &base)
+            .entropy_options
+            .streaming_mode
+    );
 }
 
 #[test]

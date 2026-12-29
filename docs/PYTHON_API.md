@@ -128,21 +128,23 @@ its candidates cannot guarantee them. ma_max_leaves is an explicit resource
 ceiling, not an implicit quality reduction. Raw cjxl flags and numeric libjxl
 frame-setting IDs are not forwarded to another encoder.
 
-At effort 9, the ordinary learned-tree pixel route now defaults to Symmetric
+At efforts 9 and 10, the ordinary learned-tree pixel route defaults to Symmetric
 MA learning, Half description-cost scoring and single-pass Distribution leaf
-offsets. Offset decisions precede LZ77 and entropy coding; they do not encode a second version
-to reject size regressions. This remains pixel-lossless, but individual files
-can grow. Other efforts and JPEG byte transcoding are unchanged. Public pixel
-effort defaults to 9. Use `source_ma_defaults=False` (also accepted inside
-`encoder_options`) to disable all three automatic additions and restore the
-pre-profile e9 policy. This switch is supported for pixel still/multiframe/layer
-encoding, including still source search; JPEG byte transcoding rejects it.
+offsets. Offset decisions precede a single LZ77 and entropy coding pass. Individual
+files can grow. Effort 10 also distributes sampling and shared-tree training
+across the caller's workers. Public pixel effort defaults to 9.
+Use `source_ma_defaults=False` (also accepted inside `encoder_options`) to disable
+these automatic additions. This switch is supported for pixel still/multiframe/layer
+encoding, including still source search. JPEG byte transcoding rejects it.
 See [single-pass MA](MA_SINGLE_PASS_DEFAULT_20261114.md) and
 [combined Symmetric defaults](SYMMETRIC_MA_DEFAULT_20261114.md).
 
-Ordinary pixel-lossless efforts 7–9 use screened palette ordering and flat
-palette lookup. Effort 9 also enables Sparse LZ77 and prev1 previous-channel
-MA features.
+Ordinary pixel-lossless efforts 7–10 use screened palette ordering and flat
+palette lookup. Efforts 9 and 10 also enable Sparse LZ77 and prev1 previous-channel
+MA features. Effort 10 retains the Variable predictor. With default candidate
+settings, it uses local frame areas for integer inputs above 8 bits with a
+dimension over 2048 and for images over 33,554,432 pixels. This requires more
+than eight groups. Other images keep a shared tree.
 Use `source_tool_defaults=False` or
 `encoder_options={"source_tool_defaults": False}` to disable these automatic
 tool additions. This does not disable `source_ma_defaults` or
@@ -152,9 +154,9 @@ The boolean applies to still, multiframe and layer encoding, including still
 and nonpixel operations reject either boolean value. Other efforts retain their
 existing tool defaults. Python does not expose a separate `source_max_properties`.
 
-CLI equivalent: `rs-jxl encode in.png out.jxl --source-effort 9
+The equivalent CLI command is `rs-jxl encode in.png out.jxl --source-effort 9
 --no-source-tool-defaults`. CLI
-`--source-max-properties N` is explicit: omitted means auto (prev1 only at e9),
+`--source-max-properties N` defaults to auto (prev1 at e9/e10),
 `0` disables previous-channel properties, and nonzero selects a count clamped
 by transformed channels. Explicit counts remain effective with the coarse opt-out.
 

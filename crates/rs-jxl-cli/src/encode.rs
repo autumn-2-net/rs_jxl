@@ -47,7 +47,7 @@ Source-prefixed transform, refinement, buffering and LZ77 switches override \
 the requested source candidate. With --source-search they describe its starting \
 candidate, not a promise that every trial or the winner retains those settings. \
 --source-prev-props restricts previous-channel MA features only when \
-previous-channel MA is enabled (automatic at e9, or explicit nonzero \
+previous-channel MA is enabled (automatic at e9/e10, or explicit nonzero \
 --source-max-properties); --source-max-properties 0 disables it.\n\
 Use '-' for stdin/stdout. Diagnostics always go to stderr. \
 Existing output is not replaced unless --force is supplied."
@@ -62,10 +62,10 @@ pub(crate) struct EncodeArgs {
     /// Source policy, default 9. Explicit low-level tools select manual encoding.
     #[arg(long = "effort", visible_alias = "source-effort", value_name = "N", conflicts_with = "manual_tools", value_parser = clap::value_parser!(u8).range(1..=11))]
     pub(crate) source_effort: Option<u8>,
-    /// Disable automatic e9 MA learner/offsets/scoring; explicit tools still apply.
+    /// Disable automatic e9/e10 MA learning, offsets, scoring and shared E10 tree parallelism.
     #[arg(long, conflicts_with = "manual_tools")]
     pub(crate) no_source_ma_defaults: bool,
-    /// Disable automatic e7–9 screened palettes and e9 Sparse LZ77 and prev1.
+    /// Disable e7–10 screened palettes, e9/e10 Sparse LZ77 and prev1, and e10 large-image routing.
     #[arg(long, conflicts_with = "manual_tools")]
     pub(crate) no_source_tool_defaults: bool,
     /// Disable automatic parallel gather for Source Add patches; explicit gathers still apply.
@@ -115,7 +115,7 @@ pub(crate) struct EncodeArgs {
     #[arg(long, conflicts_with = "manual_tools")]
     pub(crate) source_precise_entropy: bool,
     /// Previous-channel MA properties (0..=16; 0 explicitly disables them).
-    /// Omitted means automatic (prev1 at e9); counts are clamped by channel count.
+    /// Omission selects prev1 at e9/e10. Counts are clamped by channel count.
     #[arg(long, value_name = "N", conflicts_with = "manual_tools",
           value_parser = clap::value_parser!(u8).range(0..=16))]
     pub(crate) source_max_properties: Option<u8>,

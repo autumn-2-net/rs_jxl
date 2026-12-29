@@ -8,9 +8,13 @@ use rs_jxl::{EncodeOptions, Image, PixelData, PixelLayout, encode};
 use std::sync::Arc;
 
 #[test]
-fn default_e9_offsets_roundtrip_integer_layouts_and_group_routes() {
+fn default_e9_e10_offsets_roundtrip_integer_layouts_and_group_routes() {
     for threads in [1, 4] {
-        for buffering in [SourceBuffering::FullFrame, SourceBuffering::Streaming] {
+        for (effort, buffering) in [
+            (9, SourceBuffering::FullFrame),
+            (9, SourceBuffering::Streaming),
+            (10, SourceBuffering::Auto),
+        ] {
             for layout in [
                 PixelLayout::Gray,
                 PixelLayout::GrayAlpha,
@@ -44,7 +48,7 @@ fn default_e9_offsets_roundtrip_integer_layouts_and_group_routes() {
                         ..Default::default()
                     };
                     base.modular.refinement.receipt = Some(receipt.clone());
-                    let mut params = CandidateParams::default().backend(9).unwrap();
+                    let mut params = CandidateParams::default().backend(effort).unwrap();
                     params.buffering = buffering;
                     params.group_size_shift = Some(0);
                     let options = project_native(&params, &image, &base)
@@ -62,7 +66,7 @@ fn default_e9_offsets_roundtrip_integer_layouts_and_group_routes() {
                     assert_eq!(
                         &decoded.frames[0].pixels,
                         image.pixels(),
-                        "{layout:?} wide={wide} threads={threads} buffering={buffering:?}"
+                        "e{effort} {layout:?} wide={wide} threads={threads} buffering={buffering:?}"
                     );
                     let stats = receipt.snapshot();
                     assert!(stats.domains > 0);

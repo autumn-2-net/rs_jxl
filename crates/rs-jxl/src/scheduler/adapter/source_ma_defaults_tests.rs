@@ -14,14 +14,14 @@ fn project(effort: u8, base: &EncodeOptions) -> EncodeOptions {
 }
 
 #[test]
-fn ordinary_e9_alone_gets_symmetric_half_and_single_pass_offsets() {
+fn ordinary_e9_and_e10_get_symmetric_half_and_single_pass_offsets() {
     let base = EncodeOptions::default();
     assert!(base.modular.source_ma_defaults);
     assert!(base.modular.refinement.offsets.is_none());
     assert_eq!(base.modular.source_ma_scoring, ScoringOptions::default());
-    for effort in [8, 9, 10] {
+    for effort in [8, 9, 10, 11] {
         let options = project(effort, &base);
-        if effort == 9 {
+        if matches!(effort, 9 | 10) {
             assert_eq!(options.modular.tree_learning, TreeLearning::Symmetric);
             assert_eq!(
                 options.modular.refinement.offsets.unwrap().mode,
@@ -39,11 +39,13 @@ fn ordinary_e9_alone_gets_symmetric_half_and_single_pass_offsets() {
     }
     let mut disabled = base.clone();
     disabled.modular.source_ma_defaults = false;
-    let options = project(9, &disabled);
-    assert!(!options.modular.source_ma_defaults);
-    assert_eq!(options.modular.tree_learning, TreeLearning::Legacy);
-    assert!(options.modular.refinement.offsets.is_none());
-    assert_eq!(options.modular.source_ma_scoring, ScoringOptions::default());
+    for effort in [9, 10] {
+        let options = project(effort, &disabled);
+        assert!(!options.modular.source_ma_defaults);
+        assert_eq!(options.modular.tree_learning, TreeLearning::Legacy);
+        assert!(options.modular.refinement.offsets.is_none());
+        assert_eq!(options.modular.source_ma_scoring, ScoringOptions::default());
+    }
 }
 
 #[test]

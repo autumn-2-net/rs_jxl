@@ -170,23 +170,26 @@ pub(super) fn single_pass(options: &encode::ModularOptions) -> bool {
 #[path = "refinement_single_pass.rs"]
 mod direct;
 
-fn model_options(options: &encode::ModularOptions, streams: usize) -> EntropyOptions {
+fn model_options(options: &encode::ModularOptions, streams: usize) -> (EntropyOptions, bool) {
     let mut entropy = options.entropy_options;
-    // E9's single-pass local group already owns the complete token stream.
-    // It can select HybridUint per histogram without reserving a fixed mapping
-    // for future appends. Keep shared models and streaming table reuse intact.
-    if streams == 1
+    // A single local group and E10's full-frame Variable model both have all
+    // their tokens here. A streaming model shared across groups can grow.
+    let complete = if entropy.streaming_mode {
+        streams == 1
+    } else {
+        options.predictor == super::predictor::Predictor::Variable
+    };
+    let closed = complete
         && options.source_ma_defaults
         && single_pass(options)
-        && entropy.streaming_mode
         && entropy.uint_config == UintConfigStrategy::Best
         && entropy.max_histograms != 0
         && !entropy.add_missing_symbols
-        && !entropy.add_fixed_histograms
-    {
+        && !entropy.add_fixed_histograms;
+    if closed {
         entropy.streaming_mode = false;
     }
-    entropy
+    (entropy, closed)
 }
 
 pub(super) fn choose<T>(
@@ -225,14 +228,14 @@ pub(super) fn choose<T>(
             tokenize(tree)?
         };
         let start = Instant::now();
-        let entropy = model_options(options, streams.len());
+        let (entropy, closed) = model_options(options, streams.len());
         let base = Model::build_model(
             &streams,
             tree.leaves() + usize::from(lz77),
             lz77,
             options.entropy,
             &entropy,
-            options.entropy_options.streaming_mode && !entropy.streaming_mode,
+            closed,
         )?;
         stats.model_seconds += start.elapsed().as_secs_f64();
         let offset_configs = if origin == Origin::Original

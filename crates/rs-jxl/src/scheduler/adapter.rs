@@ -10,7 +10,8 @@ use crate::entropy::options::{
 };
 use crate::modular::sample::{SamplingPolicy, SourcePolicy};
 use crate::modular::source_options::{
-    SourceFrameRoute, SourcePatchReference, SourcePatchReferencePolicy, one_pass_geometry,
+    SourceBuffering, SourceFrameRoute, SourcePatchReference, SourcePatchReferencePolicy,
+    one_pass_geometry,
 };
 use crate::modular::{encode::FixedTree, ma_train::MAX_LEAVES};
 use crate::modular::{
@@ -229,8 +230,21 @@ fn project_native_metadata(
     resources: NativeResourcePolicy,
 ) -> Result<NativeProjection> {
     // Resolve auto before deriving both the tree property list and sampling.
-    // Explicit zero must remain distinguishable from the e9 prev1 default.
+    // Explicit zero must remain distinguishable from the e9/e10 prev1 default.
     let mut resolved_params = params.clone();
+    // Large high-depth frames benefit from local statistics. Also bound the
+    // size of E10's 14-predictor training domain on very large raster images
+    // (over eight 2048x2048 areas). Keep a shared tree for ordinary 8-bit UI.
+    // Resolve before projecting the palette, sampling and patch reference.
+    if params.speed_tier == 0
+        && params.buffering == SourceBuffering::Auto
+        && base.modular.source_tool_defaults
+        && super::policy::default_pixel_options(params)
+        && ((image.bits() > 8 && !image.metadata().bit_depth.is_float())
+            || u64::from(image.width()) * u64::from(image.height()) > 8 * 2048 * 2048)
+    {
+        resolved_params.buffering = SourceBuffering::StreamingAbove2048;
+    }
     resolved_params.max_properties =
         Some(params.previous_channel_budget(base.modular.source_tool_defaults) as u8);
     let params = &resolved_params;
@@ -327,11 +341,11 @@ fn project_native_metadata(
     if options.modular.fast_context.is_some() || options.modular.source_ma_seed.is_some() {
         options.modular.fixed_tree = None;
     }
-    // Native e9 defaults only: explicit tree plans and alternative learners keep
+    // Native e9/e10 defaults only: explicit tree plans and alternative learners keep
     // their own policy, including plans cleared by source projection above.
     let requested = &base.modular;
     if requested.source_ma_defaults
-        && speed_tier == 1
+        && matches!(speed_tier, 0 | 1)
         && requested.fixed_tree.is_none()
         && requested.custom_tree.is_none()
         && requested.fast_context.is_none()
@@ -362,6 +376,27 @@ fn project_native_metadata(
         // Symmetric includes description cost for all three child regions.
         if requested.source_ma_scoring.description_only() {
             options.modular.tree_learning = TreeLearning::Symmetric;
+        }
+        // A shared E10 tree has no independent frame areas to distribute.
+        // Preserve each channel's sampling order and explicit worker limits.
+        if speed_tier == 0 && !streaming && base.threads > 1 {
+            use crate::modular::sample::{GatherMode, GatherOptions};
+            options
+                .modular
+                .source_gather
+                .get_or_insert_with(|| GatherOptions {
+                    mode: GatherMode::Waves,
+                    workers: base.threads.clamp(1, 64),
+                    sparse: true,
+                    ..Default::default()
+                });
+            let parallel = &mut options.modular.source_ma_parallel;
+            if !parallel.subtrees && !parallel.dynamic_subtrees {
+                parallel.subtrees = true;
+                parallel.balanced = true;
+                parallel.small_subtrees = true;
+            }
+            options.modular.parallel_weighted = true;
         }
     }
     // training::learn enables require_complete_search whenever sampling is
@@ -430,7 +465,7 @@ fn project_native_metadata(
         .as_ref()
         .map(|p| p.tools)
         .unwrap_or_default();
-    if (1..=3).contains(&speed_tier)
+    if (0..=3).contains(&speed_tier)
         && base.modular.source_tool_defaults
         && base.modular.palette_policy.is_none()
     {
@@ -572,7 +607,7 @@ fn project_native_metadata(
                 .source_lz77
                 .clone()
                 .unwrap_or_else(|| SourceConfig {
-                    quick: if speed_tier == 1 && base.modular.source_tool_defaults {
+                    quick: if matches!(speed_tier, 0 | 1) && base.modular.source_tool_defaults {
                         crate::tools::lz77::SourceQuickMode::Sparse
                     } else {
                         crate::tools::lz77::SourceQuickMode::Off

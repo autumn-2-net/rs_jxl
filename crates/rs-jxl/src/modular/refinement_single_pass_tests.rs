@@ -6,20 +6,24 @@ fn only_complete_single_pass_groups_relax_the_streaming_uint_policy() {
     let mut options = encode::ModularOptions::default();
     options.entropy_options.streaming_mode = true;
     let streaming = options.entropy_options;
-    assert_eq!(model_options(&options, 1), streaming);
+    assert_eq!(model_options(&options, 1), (streaming, false));
     options.refinement.offsets = Some(OffsetOptions {
         mode: OffsetMode::DistributionSinglePass,
         ..Default::default()
     });
-    assert_eq!(
-        model_options(&options, 1),
-        EntropyOptions {
-            streaming_mode: false,
-            ..streaming
-        }
-    );
-    assert_eq!(model_options(&options, 2), streaming);
+    let full = EntropyOptions {
+        streaming_mode: false,
+        ..streaming
+    };
+    assert_eq!(model_options(&options, 1), (full, true));
+    assert_eq!(model_options(&options, 2), (streaming, false));
     assert_eq!(options.entropy_options, streaming);
+    options.predictor = Predictor::Variable;
+    assert_eq!(model_options(&options, 2), (streaming, false));
+    options.entropy_options = full;
+    assert_eq!(model_options(&options, 2), (full, true));
+    options.predictor = Predictor::Best;
+    assert_eq!(model_options(&options, 2), (full, false));
     for preserved in [
         EntropyOptions {
             add_missing_symbols: true,
@@ -43,11 +47,14 @@ fn only_complete_single_pass_groups_relax_the_streaming_uint_policy() {
         },
     ] {
         options.entropy_options = preserved;
-        assert_eq!(model_options(&options, 1), preserved);
+        assert_eq!(model_options(&options, 1), (preserved, false));
     }
     options.entropy_options = streaming;
     options.source_ma_defaults = false;
-    assert_eq!(model_options(&options, 1), streaming);
+    assert_eq!(model_options(&options, 1), (streaming, false));
+    options.predictor = Predictor::Variable;
+    options.entropy_options = full;
+    assert_eq!(model_options(&options, 2), (full, false));
 }
 
 fn fixture(value: i32) -> (Tree, [Channel; 1]) {

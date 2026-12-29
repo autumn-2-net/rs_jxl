@@ -55,16 +55,16 @@ pub struct ModularOptions {
     /// apply; this cannot increase an existing ceiling or limit fixed trees.
     pub ma_max_leaves: Option<usize>,
     pub split_threshold: f64,
-    /// MA learner override; ordinary source e9 may select Symmetric automatically.
+    /// Ordinary source e9/e10 can select Symmetric when no learner is specified.
     pub tree_learning: ma_train::TreeLearning,
     pub tree_learning_receipt: Option<std::sync::Arc<ma_train::TreeLearningReceipt>>,
     pub entropy: Coding,
-    /// Source e9 ordinary learned-tree defaults; false preserves explicit tools only.
+    /// Source e9/e10 learned-tree defaults, including shared e10 training parallelism.
     pub source_ma_defaults: bool,
-    /// Ordinary pixel e7–9 screened palettes and e9 Sparse/prev1. Explicit source
-    /// tool settings win; false restores the earlier defaults for ablation.
+    /// Automatic e7–10 screened palettes, e9/e10 Sparse/prev1 and e10 large-image
+    /// routing. Explicit source tool settings take precedence.
     pub source_tool_defaults: bool,
-    /// Post-training tools; source projection may supply e9 defaults when enabled.
+    /// Source projection may supply e9/e10 post-training defaults when enabled.
     pub refinement: super::refinement::Options,
     pub lz77: bool,
     pub lz77_mode: lz77::Lz77Mode,
@@ -89,7 +89,7 @@ pub struct ModularOptions {
     pub source_ma_dominance: bool,
     /// Explicit source histogram-layout experiments; default leaves them off.
     pub source_ma_histograms: ma_train::HistogramOptions,
-    /// Source scoring overrides; source projection may supply e9 description cost.
+    /// Source projection may supply the e9/e10 description cost unless overridden.
     pub source_ma_scoring: ma_train::ScoringOptions,
     /// Optional source statistical/quantile split proposals; off by default.
     pub source_ma_search: ma_train::SearchOptions,

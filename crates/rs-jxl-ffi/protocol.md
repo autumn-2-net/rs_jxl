@@ -409,8 +409,9 @@ fails if unsupported by encoder. spot_color is four floats, cfa_channel integer.
   patches(bool),learning_fraction,ma_max_leaves,source_ma_defaults(bool, default true),
   source_tool_defaults(bool, default true),source_patch_parallel_gather(bool, default true).
   source_tool_defaults enables screened palette ordering and flat palette lookup
-  at pixel-lossless efforts 7–9. Effort 9 also enables Sparse LZ77 and prev1
-  previous-channel MA features.
+  at pixel-lossless efforts 7–10. Efforts 9 and 10 also enable Sparse LZ77 and
+  prev1 previous-channel MA features. At effort 10, automatic buffering can
+  use frame areas for large high-depth or very large ordinary images.
   False disables only these automatic tool additions, preserving source_ma_defaults,
   source_patch_parallel_gather and explicit Rust tool overrides. Other efforts keep
   their existing tool defaults. The native base.modular.source_tool_defaults carries
@@ -420,16 +421,17 @@ fails if unsupported by encoder. spot_color is four floats, cfa_channel integer.
   boolean value. max_properties is not separately exposed by this JSON API.
   The CLI equivalent is encode --no-source-tool-defaults.
   --source-max-properties N supplies an explicit count (0 disables);
-  omission leaves automatic prev1 at e9. Explicit counts survive the coarse opt-out.
+  omission leaves automatic prev1 at e9/e10. Explicit counts survive the coarse opt-out.
   source_patch_parallel_gather enables channel-parallel sparse MA gathering only
   after a real Source Add patch plan, with source sampling and threads > 1.
   Main and atlas frames retain explicit gather settings independently; no-patch
   fallback and single-thread calls are unchanged. False opts out. This pixel
   encoding option is allowed with source_search but rejected for JPEG transcoding
   and non-encoding operations even when false; null is invalid.
-  source_ma_defaults=false disables automatic e9 Symmetric learning, Half description scoring and
-  single-pass Distribution offsets; other efforts and explicit Rust tools are
-  unchanged. It is allowed with pixel source_search and rejected for JPEG
+  source_ma_defaults=false disables automatic e9/e10 Symmetric learning, Half
+  description scoring, single-pass Distribution offsets and automatic parallel
+  training of shared e10 trees. Explicit Rust tools remain effective.
+  It is allowed with pixel source_search and rejected for JPEG
   transcoding and non-encoding operations. Null is invalid. Effort/overrides map to native
   candidates. Unsupported projections fail. source_search only for still images,
   cannot combine with explicit tool overrides (ma_max_leaves is allowed).
